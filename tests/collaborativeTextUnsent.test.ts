@@ -108,3 +108,62 @@ describe('collaborative text unsent edits', () => {
 		text.close();
 	});
 });
+
+/* Embroidery Place, 2026-12-02: an editor set "" while its file loaded, and
+ * the controller replayed that as "replace the document with nothing" once
+ * the snapshot arrived, so Storefront.tsx was emptied on open. */
+describe('edits before the document hydrates', () => {
+	const hydrateWith = (body: string) => {
+		const server = createTextCrdt('server');
+		server.setText(body);
+		socket().emit({
+			id: 's',
+			rows: [{ body: server.state(), id: 'doc-1' }],
+			type: 'snapshot'
+		});
+	};
+
+	test('the empty text set while loading changes nothing', () => {
+		const text = open();
+		text.setText('');
+		expect(text.get().unsent).toBe(0);
+		hydrateWith('export const Storefront = () => null;\n');
+
+		expect(text.get().text).toBe('export const Storefront = () => null;\n');
+		expect(socket().mutations()).toHaveLength(0);
+		text.close();
+	});
+
+	test('a loading editor that flickers back to empty sends nothing', () => {
+		const text = open();
+		text.setText('stale tab text');
+		text.setText('');
+		hydrateWith('real file\n');
+
+		expect(text.get().text).toBe('real file\n');
+		text.close();
+	});
+
+	test('text typed before hydration is inserted, never replacing the document', () => {
+		const text = open();
+		text.setText('typed ');
+		hydrateWith('real file\n');
+		const merged = text.get().text;
+
+		expect(merged).toContain('real file\n');
+		expect(merged).toContain('typed ');
+		expect(merged.length).toBe('real file\n'.length + 'typed '.length);
+		expect(socket().mutations()).toHaveLength(1);
+		text.close();
+	});
+
+	test('after hydration, setting text is still a real edit', () => {
+		const text = open();
+		hydrateWith('abc');
+		text.setText('');
+
+		expect(text.get().text).toBe('');
+		expect(socket().mutations()).toHaveLength(1);
+		text.close();
+	});
+});

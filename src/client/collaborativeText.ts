@@ -45,8 +45,11 @@ export type CollaborativeTextState = {
 	status: SyncCollectionStatus;
 	/**
 	 * Whether the authoritative document row has hydrated at least once. Clients
-	 * can keep an editor read-only until this becomes true. Edits submitted
-	 * before hydration are buffered and reconciled after the first snapshot.
+	 * can keep an editor read-only until this becomes true. An edit submitted
+	 * before hydration is a change from the empty text this replica knew: it
+	 * is applied to the local replica, merged with the snapshot when it
+	 * arrives (so typed text is inserted, never replacing the document) and
+	 * sent then. Setting the empty text before hydration changes nothing.
 	 */
 	ready: boolean;
 	/**
@@ -100,7 +103,13 @@ export const createCollaborativeText = <State = TextState>(
 		unsent: 0
 	};
 	let closed = false;
-	let pendingText: string | null = null;
+	/* Edits made before the first snapshot, already applied to the local
+	 * replica as changes from the empty text it knew. They are sent once the
+	 * snapshot has merged in. Replaying the held text against the hydrated
+	 * document instead (the old behavior) deleted every character the
+	 * replica had never seen: an editor that set "" while loading emptied
+	 * Embroidery Place's Storefront.tsx on open (2026-12-02). */
+	let heldBeforeHydration = false;
 	const subscribers = new Set<(state: CollaborativeTextState) => void>();
 	const emit = () => {
 		for (const run of subscribers) {
@@ -126,10 +135,7 @@ export const createCollaborativeText = <State = TextState>(
 		emit();
 	};
 
-	const broadcast = (next: string) => {
-		crdt.setText(next);
-		current = { ...current, text: next, unsent: current.unsent + 1 };
-		emit();
+	const send = () => {
 		// Upload only this edit's ops when the backend supports delta-state
 		// (O(edit)); otherwise the full state. The server merges either the
 		// same way (union) and keeps full state for late-joiner hydration.
@@ -146,6 +152,13 @@ export const createCollaborativeText = <State = TextState>(
 						error instanceof Error ? error.message : String(error)
 					)
 			);
+	};
+
+	const broadcast = (next: string) => {
+		crdt.setText(next);
+		current = { ...current, text: next, unsent: current.unsent + 1 };
+		emit();
+		send();
 	};
 
 	const apply = (state: {
@@ -165,12 +178,11 @@ export const createCollaborativeText = <State = TextState>(
 		const ready = current.ready || fieldState !== undefined;
 		current = { ...current, ready, status: state.status, text };
 		emit();
-		if (ready && pendingText !== null) {
-			const buffered = pendingText;
-			pendingText = null;
-			// It was counted while held; broadcasting counts it again.
-			current = { ...current, unsent: current.unsent - 1 };
-			broadcast(buffered);
+		if (ready && heldBeforeHydration) {
+			heldBeforeHydration = false;
+			// The held edits are in the replica already, merged with the
+			// snapshot above; they were counted once while held.
+			send();
 		}
 	};
 	apply(collection.get());
@@ -188,9 +200,13 @@ export const createCollaborativeText = <State = TextState>(
 		},
 		setText(next) {
 			if (!current.ready) {
-				// Only the latest held text is sent, so it counts once.
-				const held = pendingText !== null;
-				pendingText = next;
+				// Nothing to change: the empty text an editor reports while
+				// it loads must not become an edit.
+				if (next === crdt.text()) return;
+				crdt.setText(next);
+				// However often it changes before hydration, it is sent once.
+				const held = heldBeforeHydration;
+				heldBeforeHydration = true;
 				current = {
 					...current,
 					text: next,
