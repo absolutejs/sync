@@ -15,6 +15,7 @@ import * as jsc from 'bun:jsc';
 import { defineCollection } from '../src/engine/collection';
 import { defineMutation } from '../src/engine/mutation';
 import { createSyncEngine } from '../src/engine/syncEngine';
+import { resolveJscLibrary } from '@absolutejs/isolated-jsc';
 
 type Item = { id: number; n: number };
 
@@ -215,7 +216,12 @@ describe('sandboxed mutations', () => {
 		expect(result).toBe(42);
 	});
 
-	test('read-only handler can opt into the FFI backend (no actions calls)', async () => {
+	/* The FFI backend loads the system's libJavaScriptCore; where it isn't
+	 * installed (WSL, a bare runner) there is nothing to test, as with the
+	 * Postgres tests and no database. */
+	test.skipIf(resolveJscLibrary().kind === 'not-found')(
+		'read-only handler can opt into the FFI backend (no actions calls)',
+		async () => {
 		const engine = createSyncEngine();
 		engine.register(itemsCollection('items'));
 		engine.registerMutation(
@@ -229,7 +235,8 @@ describe('sandboxed mutations', () => {
 		);
 		const result = await engine.runMutation('pureDouble', { n: 21 }, {});
 		expect(result).toBe(42);
-	});
+		}
+	);
 
 	test('handlerMetrics hook fires on success with cpuMs + heapBytes', async () => {
 		const records: Array<Record<string, unknown>> = [];
