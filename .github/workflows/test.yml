@@ -1,0 +1,59 @@
+# The whole suite on every pull request and push to main, with the tests that
+# need something from the machine run for real rather than skipped: the FFI
+# sandbox backend against the system libJavaScriptCore, and the durable
+# mutation receipts against Postgres. Specific to this repository
+# (publish.yml is managed from absolutejs/scripts).
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: probe
+          POSTGRES_DB: sync
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      ABS_SYNC_TEST_DATABASE_URL: postgres://postgres:probe@127.0.0.1:5432/sync
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - name: libJavaScriptCore for the FFI sandbox backend
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libjavascriptcoregtk-4.1-0
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build
+      - name: Tests, none skipped
+        run: |
+          bun test 2>&1 | tee test.log
+          if grep -qE '^ +[0-9]+ fail' test.log && ! grep -qE '^ +0 fail' test.log; then exit 1; fi
+          if grep -qE '^ +[1-9][0-9]* skip' test.log; then
+            echo "::error::Tests were skipped; this job should provide everything they need"
+            grep -E '\(skip\)' test.log || true
+            exit 1
+          fi
