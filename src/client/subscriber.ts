@@ -1,4 +1,8 @@
-import { type ReactiveEvent, SYNC_OPEN_TOPIC } from '../reactiveHub';
+import {
+	listenForHeartbeat,
+	type ReactiveEvent,
+	SYNC_OPEN_TOPIC
+} from '../reactiveHub';
 import { createSharedSyncSubscriber } from './sharedSubscriber';
 
 export type SyncSubscriberOptions = {
@@ -79,11 +83,12 @@ export const createSyncSubscriber = (
 		withCredentials: withCredentials ?? false
 	});
 
+	listenForHeartbeat(source);
 	source.onmessage = (event) => {
 		try {
 			onEvent(JSON.parse(event.data) as ReactiveEvent);
 		} catch {
-			// ignore heartbeats / non-JSON frames
+			// ignore non-JSON frames
 		}
 	};
 	if (onOpen) {

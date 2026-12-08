@@ -1,5 +1,5 @@
 export type { ReactiveEvent } from '../reactiveHub';
-export { SYNC_OPEN_TOPIC } from '../reactiveHub';
+export { SYNC_HEARTBEAT_EVENT, SYNC_OPEN_TOPIC } from '../reactiveHub';
 
 export { createSyncSubscriber, isSyncOpenEvent } from './subscriber';
 export { createSharedSyncSubscriber } from './sharedSubscriber';

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
-import { createReactiveHub } from '../src/reactiveHub';
+import { createReactiveHub, SYNC_HEARTBEAT_EVENT } from '../src/reactiveHub';
 import { sync } from '../src/plugin';
 import type { ReactiveEvent } from '../src/reactiveHub';
 
@@ -8,7 +8,7 @@ const decoder = new TextDecoder();
 
 /**
  * Read SSE frames from a streaming Response until `count` `data:` frames have
- * arrived (heartbeat `: ping` comments are returned too, but don't count toward
+ * arrived (heartbeat events are returned too, but don't count toward
  * the target). Frames are delimited by a blank line.
  */
 const readFrames = async (response: Response, count: number) => {
@@ -208,27 +208,6 @@ describe('sync plugin', () => {
 		expect(parseData(open).payload).toEqual({ topics: [] });
 	});
 
-	test('emits heartbeat comments to keep the stream alive', async () => {
-		const hub = createReactiveHub();
-		const app = new Elysia().use(sync({ hub, heartbeatMs: 10 }));
-
-		const response = await connect(app, '/sync?topics=orders');
-		const reader = response.body!.getReader();
-		let sawPing = false;
-		// Open frame, then heartbeat comments while idle.
-		for (let i = 0; i < 5 && !sawPing; i += 1) {
-			const { value, done } = await reader.read();
-			if (done) {
-				break;
-			}
-			if (decoder.decode(value).includes(': ping')) {
-				sawPing = true;
-			}
-		}
-		reader.cancel().catch(() => {});
-		expect(sawPing).toBe(true);
-	});
-
 	test('serves from a custom path', async () => {
 		const hub = createReactiveHub();
 		const app = new Elysia().use(
@@ -240,5 +219,24 @@ describe('sync plugin', () => {
 		expect(response.headers.get('content-type')).toBe('text/event-stream');
 		const missing = await connect(app, '/sync?topics=orders');
 		expect(missing.status).toBe(404);
+	});
+
+	test('the keep-alive is a named event a page can see, not a comment', async () => {
+		const hub = createReactiveHub();
+		const app = new Elysia().use(sync({ hub, heartbeatMs: 20 }));
+		const response = await connect(app, '/sync?topics=a');
+		const reader = response.body!.getReader();
+		let text = '';
+		while (!text.includes(`event: ${SYNC_HEARTBEAT_EVENT}`)) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			text += decoder.decode(value, { stream: true });
+		}
+		reader.cancel().catch(() => {});
+
+		expect(text).toMatch(
+			new RegExp(`event: ${SYNC_HEARTBEAT_EVENT}\ndata: \\d+\n\n`)
+		);
+		expect(text).not.toContain(': ping');
 	});
 });

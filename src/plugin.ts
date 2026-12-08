@@ -1,5 +1,5 @@
 import { Elysia } from 'elysia';
-import { SYNC_OPEN_TOPIC } from './reactiveHub';
+import { SYNC_HEARTBEAT_EVENT, SYNC_OPEN_TOPIC } from './reactiveHub';
 import type { ReactiveEvent, ReactiveHub } from './reactiveHub';
 
 export type SyncRequestContext = {
@@ -107,7 +107,10 @@ export const sync = ({
 							? hub.subscribe(topics, send)
 							: () => {};
 					const heartbeat = setInterval(
-						() => write(': ping\n\n'),
+						() =>
+							write(
+								`event: ${SYNC_HEARTBEAT_EVENT}\ndata: ${Date.now()}\n\n`
+							),
 						heartbeatMs
 					);
 

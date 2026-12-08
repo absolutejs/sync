@@ -1,4 +1,4 @@
-import { SYNC_OPEN_TOPIC } from '../reactiveHub';
+import { listenForHeartbeat, SYNC_OPEN_TOPIC } from '../reactiveHub';
 import type { ReactiveEvent } from '../reactiveHub';
 import type { SyncSubscriber, SyncSubscriberOptions } from './subscriber';
 
@@ -62,6 +62,7 @@ const connect = (pool: Pool, topics: string[]) => {
 			withCredentials: pool.withCredentials
 		}
 	);
+	listenForHeartbeat(source);
 	pool.source = source;
 	pool.connectedTopics = topics.join(',');
 	pool.sourceOpened = false;

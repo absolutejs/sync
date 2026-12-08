@@ -4,6 +4,21 @@
  * apart from a real data-change event.
  */
 export const SYNC_OPEN_TOPIC = '@absolutejs/sync:open';
+/**
+ * The SSE event name of the stream's keep-alive. A named event rather than a
+ * `: ping` comment: a browser never shows comments to the page, so an idle
+ * stream looked dead to anything watching it (a page monitor reported every
+ * quiet subscription as a stalled stream). A named event never reaches
+ * `onmessage`, so clients that don't listen for it are unaffected.
+ */
+export const SYNC_HEARTBEAT_EVENT = '@absolutejs/sync:heartbeat';
+/** Marks the stream as alive for anything instrumenting the EventSource.
+ *  An `eventSourceImpl` without addEventListener just doesn't hear it. */
+export const listenForHeartbeat = (source: EventSource) => {
+	const listen: unknown = Reflect.get(source, 'addEventListener');
+	if (typeof listen === 'function')
+		Reflect.apply(listen, source, [SYNC_HEARTBEAT_EVENT, () => undefined]);
+};
 
 export type ReactiveEvent<TPayload = unknown> = {
 	topic: string;
