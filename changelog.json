@@ -5,6 +5,47 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Upgrade drizzle-orm (and drizzle-kit) to 1.0.0-rc.6 alongside this release.",
+						"manual": true
+					},
+					"summary": "@absolutejs/sync/drizzle now requires drizzle-orm 1.0.0-rc.6 or later: the drizzle-orm peer floor moves from 1.0.0-rc.4 to 1.0.0-rc.6",
+					"symbols": [
+						"keyTopic",
+						"tableTopic",
+						"drizzleCollection",
+						"DrizzleCollectionOptions",
+						"matchesDrizzleWhere",
+						"UnsupportedDrizzleFilterError",
+						"deriveReadTopics",
+						"DeriveReadTopicsOptions",
+						"DerivedReadTopics",
+						"publishChange",
+						"publishRows",
+						"publishWhere",
+						"ChangeOp",
+						"ChangePayload",
+						"PublishChangeOptions",
+						"PublishRowsOptions",
+						"PublishWhereOptions"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "Depends on @absolutejs/telemetry 0.4.0, so an app installs one copy"
+				},
+				{
+					"kind": "fixed",
+					"summary": "deriveReadTopics, publishWhere and drizzleCollection narrow a primary-key equality to its row topic again under drizzle-orm 1.0.0-rc.5 and later, whose SQL string chunks carry a string instead of a string array; before, every such read and write fell back to the whole-table topic. The adapter was audited against every rc.5 and rc.6 breaking change and needed no other change."
+				}
+			],
+			"date": "2026-12-10",
+			"version": "4.0.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Builds its manifest and platform schemas with typebox 1.x, which @absolutejs/manifest 0.10 requires; with @sinclair/typebox, tools were refused when called",
 					"symbols": [

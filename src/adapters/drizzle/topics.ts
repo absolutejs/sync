@@ -101,8 +101,12 @@ export const extractKeyFromWhere = (
 			param = chunk;
 		} else {
 			const value: unknown = (chunk as { value?: unknown }).value;
+			// drizzle-orm 1.0.0-rc.5+ StringChunk carries a string; earlier
+			// releases carried a string array.
 			if (Array.isArray(value)) {
 				operator += value.join('');
+			} else if (typeof value === 'string') {
+				operator += value;
 			}
 		}
 	}

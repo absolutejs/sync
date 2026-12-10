@@ -1,6 +1,6 @@
 {
 	"name": "@absolutejs/sync",
-	"version": "3.4.6",
+	"version": "4.0.0",
 	"description": "Lightweight reactive-push and write-behind-cache primitives for Elysia and the AbsoluteJS ecosystem — kill polling and keep a remote store off your hot path, without adopting a whole sync-engine backend.",
 	"repository": {
 		"type": "git",
@@ -181,7 +181,7 @@
 		"@modelcontextprotocol/sdk": ">=1.29.0 <2",
 		"@angular/core": ">=21.2.18 <22",
 		"@elysia/cron": "^2.0.0-rc.0",
-		"drizzle-orm": ">=1.0.0-rc.4 <2",
+		"drizzle-orm": ">=1.0.0-rc.6 <2",
 		"elysia": "^2.0.0-rc.0",
 		"react": ">=19.2.8 <20",
 		"svelte": ">=5.56.7 <6",
@@ -222,12 +222,12 @@
 	},
 	"dependencies": {
 		"@absolutejs/manifest": "^0.10.0",
-		"@absolutejs/telemetry": ">=0.2.0 <0.4.0",
+		"@absolutejs/telemetry": "^0.4.0",
 		"typebox": "^1.4.8"
 	},
 	"devDependencies": {
 		"@absolutejs/absolute": "^0.20.0-beta.0",
-		"@absolutejs/changelog": "^0.9.1",
+		"@absolutejs/changelog": "^0.10.0",
 		"@absolutejs/isolated-jsc": "0.15.0",
 		"@angular/core": "21.2.18",
 		"@elysia/cron": "2.0.0-rc.0",
@@ -236,7 +236,7 @@
 		"@tanstack/db": "0.6.16",
 		"@types/bun": "latest",
 		"@types/react": "^19.2.0",
-		"drizzle-orm": "1.0.0-rc.4",
+		"drizzle-orm": "1.0.0-rc.6",
 		"elysia": "2.0.0-rc.0",
 		"fake-indexeddb": "6.2.5",
 		"prettier": "latest",
