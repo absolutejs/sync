@@ -3,7 +3,7 @@ import {
 	defineManifest,
 	toolFactory
 } from '@absolutejs/manifest';
-import { Type } from '@sinclair/typebox';
+import { Type } from 'typebox';
 import type { SyncDevtoolsOptions } from './devtools';
 import type { SyncEngine, SyncEngineOptions } from './engine/syncEngine';
 import type { SyncPluginOptions } from './plugin';

@@ -26,7 +26,8 @@ const serverBuild = await Bun.build({
 	external: [
 		'elysia',
 		'@elysiajs/cron',
-		'@sinclair/typebox',
+		'typebox',
+		'typebox/*',
 		'drizzle-orm',
 		'@absolutejs/isolated-jsc',
 		'@modelcontextprotocol/sdk'

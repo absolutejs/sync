@@ -8,7 +8,7 @@ import {
 	readPlatformSyncConfiguration,
 	type PlatformSyncConfiguration
 } from '../src/platform';
-import { Value } from '@sinclair/typebox/value';
+import { Value } from 'typebox/value';
 import type { ClusterBus } from '../src/engine/cluster';
 import { defineSyncPack } from '../src/engine/pack';
 
