@@ -1,0 +1,72 @@
+/**
+ * Every entry a browser bundle can reach must be free of server code: no
+ * Elysia, and no `require()`. A single `require()` of an ESM package anywhere
+ * in a client graph makes Bun wrap that package in lazy `__esm` inits, which
+ * code-split chunks can then read before the init runs (Bun 1.4.x).
+ */
+import { describe, expect, test } from 'bun:test';
+import packageJson from '../package.json';
+
+const FRAMEWORKS = ['react', 'vue', 'svelte', '@angular/core', '@tanstack/db'];
+
+const BROWSER_ENTRIES = [
+	{ entry: 'src/client/index.ts', external: FRAMEWORKS },
+	{ entry: 'src/client/headlessSync.ts', external: FRAMEWORKS },
+	{ entry: 'src/client/runtimeTransport.ts', external: FRAMEWORKS },
+	{ entry: 'src/crdt/index.ts', external: FRAMEWORKS },
+	{ entry: 'src/adapters/tanstack-db/index.ts', external: FRAMEWORKS },
+	{ entry: 'src/react/index.ts', external: FRAMEWORKS },
+	{ entry: 'src/vue/index.ts', external: FRAMEWORKS },
+	{ entry: 'src/svelte/index.ts', external: FRAMEWORKS },
+	{ entry: 'src/angular/index.ts', external: FRAMEWORKS },
+	// What `@absolutejs/sync/engine` resolves to under the `browser` condition.
+	{
+		entry: 'src/engine/browser.ts',
+		external: ['typebox', 'typebox/*', '@absolutejs/isolated-jsc']
+	}
+];
+
+describe('browser entries', () => {
+	for (const { entry, external } of BROWSER_ENTRIES) {
+		test(`${entry} bundles without Elysia or require()`, async () => {
+			const result = await Bun.build({
+				entrypoints: [entry],
+				external,
+				metafile: true,
+				target: 'browser',
+				throw: false
+			});
+			expect(result.logs.map(String)).toEqual([]);
+			expect(result.success).toBe(true);
+			const [output] = result.outputs;
+			if (output === undefined)
+				throw new Error(`${entry} produced no output`);
+			const code = await output.text();
+			expect(code).not.toContain('elysia');
+			expect(code).not.toContain('require(');
+			const inputs = Object.keys(result.metafile?.inputs ?? {});
+			expect(inputs.filter((input) => input.includes('elysia'))).toEqual(
+				[]
+			);
+		});
+	}
+
+	test('the engine subpath points browser bundlers at the browser build', () => {
+		const engine = packageJson.exports['./engine'];
+		expect(engine.browser).toBe('./dist/engine/browser.js');
+		expect(Object.keys(engine).indexOf('browser')).toBeLessThan(
+			Object.keys(engine).indexOf('import')
+		);
+	});
+
+	test('the server engine entry still mounts syncCdc', async () => {
+		const server = await import('../src/engine/index');
+		const browser = await import('../src/engine/browser');
+		expect(Object.keys(browser).sort()).toEqual(Object.keys(server).sort());
+		const engine = server.createSyncEngine();
+		expect(() => browser.syncCdc({ engine })).toThrow(
+			'runs only on the server'
+		);
+		expect(server.syncCdc({ engine })).toBeDefined();
+	});
+});

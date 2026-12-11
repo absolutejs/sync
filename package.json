@@ -1,6 +1,6 @@
 {
 	"name": "@absolutejs/sync",
-	"version": "4.0.0",
+	"version": "4.0.1",
 	"description": "Lightweight reactive-push and write-behind-cache primitives for Elysia and the AbsoluteJS ecosystem — kill polling and keep a remote store off your hot path, without adopting a whole sync-engine backend.",
 	"repository": {
 		"type": "git",
@@ -79,6 +79,7 @@
 		},
 		"./engine": {
 			"types": "./dist/engine/index.d.ts",
+			"browser": "./dist/engine/browser.js",
 			"import": "./dist/engine/index.js",
 			"default": "./dist/engine/index.js"
 		},

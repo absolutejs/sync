@@ -73,5 +73,25 @@ if (!browserBuild.success) {
 	process.exit(1);
 }
 
+// The browser build of `@absolutejs/sync/engine` (the `browser` export
+// condition). Sync packs import the engine's define* helpers from code that
+// also runs in the browser; this entry has the same exports minus Elysia, so
+// those client bundles reference no server code and contain no `require()`.
+const engineBrowserBuild = await Bun.build({
+	entrypoints: ['src/engine/browser.ts'],
+	external: ['typebox', 'typebox/*', '@absolutejs/isolated-jsc'],
+	outdir: DIST,
+	root: 'src',
+	sourcemap: 'linked',
+	target: 'browser'
+});
+
+if (!engineBrowserBuild.success) {
+	for (const log of engineBrowserBuild.logs) {
+		console.error(log);
+	}
+	process.exit(1);
+}
+
 await $`tsc --emitDeclarationOnly --project tsconfig.build.json`;
 await $`absolute-manifest emit`;

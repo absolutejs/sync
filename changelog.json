@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Browser bundles that import @absolutejs/sync/engine (sync packs defining collections in shared code) no longer pull in Elysia or a require() call: the subpath now has a browser export condition whose build keeps every export but replaces the server-only syncCdc route with a stub that throws. A require() anywhere in a client graph made Bun 1.4.x wrap ESM packages such as typebox in lazy inits that code-split chunks could read before they ran, crashing pages with \"Cannot read properties of undefined\".",
+					"symbols": [
+						"syncCdc"
+					]
+				}
+			],
+			"date": "2026-12-11",
+			"version": "4.0.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Upgrade drizzle-orm (and drizzle-kit) to 1.0.0-rc.6 alongside this release.",
