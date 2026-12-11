@@ -31,7 +31,9 @@ describe('browser entries', () => {
 		test(`${entry} bundles without Elysia or require()`, async () => {
 			const result = await Bun.build({
 				entrypoints: [entry],
-				external,
+				// Elysia stays external so an import of it survives tree-shaking and
+				// shows up below even when every binding is unused.
+				external: [...external, 'elysia', 'elysia/*'],
 				metafile: true,
 				target: 'browser',
 				throw: false
@@ -44,10 +46,19 @@ describe('browser entries', () => {
 			const code = await output.text();
 			expect(code).not.toContain('elysia');
 			expect(code).not.toContain('require(');
-			const inputs = Object.keys(result.metafile?.inputs ?? {});
-			expect(inputs.filter((input) => input.includes('elysia'))).toEqual(
-				[]
+			const edges = Object.entries(result.metafile?.inputs ?? {}).flatMap(
+				([from, input]) =>
+					input.imports.map(
+						(edge) => `${from} -> ${edge.path} (${edge.kind})`
+					)
 			);
+			expect(
+				edges.filter(
+					(edge) =>
+						edge.includes('elysia') ||
+						edge.endsWith('(require-call)')
+				)
+			).toEqual([]);
 		});
 	}
 
