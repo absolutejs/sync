@@ -6,6 +6,21 @@
 			"changes": [
 				{
 					"kind": "changed",
+					"summary": "Measure opt-in engine round trips and detect missing or duplicate cluster identities.",
+					"symbols": [
+						"ClusterMessage",
+						"SyncEngine",
+						"SyncEngineOptions"
+					]
+				}
+			],
+			"date": "2026-12-16",
+			"version": "4.1.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "changed",
 					"summary": "Expose engine bus connections and CRDT registrations for production diagnostics."
 				}
 			],

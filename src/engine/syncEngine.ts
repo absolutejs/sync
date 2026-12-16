@@ -64,6 +64,11 @@ import {
 	type MigrationImportResult
 } from './migrate';
 import type { CrdtMergeable } from '../crdt';
+import {
+	clusterDiagnostics,
+	type ClusterProbeOptions,
+	type ClusterProbeReport
+} from './clusterProbe';
 import type { ClusterBus } from './cluster';
 import type { ChangeSource, RowChange, RowKey, ViewDiff } from './types';
 
@@ -282,6 +287,8 @@ export type SyncEngine = {
 	 * stay live. Resolves to a disconnect function. Run once per instance.
 	 */
 	connectCluster: (bus: ClusterBus) => Promise<() => Promise<void>>;
+	/** Check expected peers on this engine's active bus without emitting data changes. */
+	probeCluster: (options: ClusterProbeOptions) => Promise<ClusterProbeReport>;
 	/** Active subscription count, optionally for one collection. */
 	subscriptionCount: (collection?: string) => number;
 	/** Register a mutation definition (see {@link defineMutation}). */
@@ -887,6 +894,8 @@ export type SyncEngineOptions = {
 	 * knows about.
 	 */
 	instanceId?: string;
+	/** Enable bounded replies to cluster probes on a trusted bus. Off by default. */
+	respondToClusterProbes?: boolean;
 	/**
 	 * How many recent changes to retain for resumable reconnects. A client that
 	 * reconnects within this window gets a catch-up diff; beyond it, a fresh
@@ -1479,6 +1488,11 @@ export const createSyncEngine = (
 		globalThis.crypto?.randomUUID?.() ??
 		`i${Math.random()}`;
 	let clusterBus: ClusterBus | undefined;
+	const diagnostics = clusterDiagnostics(
+		instanceId,
+		options.respondToClusterProbes === true
+	);
+	let currentConnection: symbol | undefined;
 
 	// 1.21.0: OTel tracer (noop when options.tracerProvider is unset).
 	// All hot-path tracing flows through this — zero allocations when
@@ -3064,8 +3078,15 @@ export const createSyncEngine = (
 			};
 		},
 
+		probeCluster: diagnostics.probe,
 		connectCluster: async (bus) => {
+			const connection = Symbol();
 			const unsubscribe = await bus.subscribe((message) => {
+				if (message.probe && message.changes?.length === 0) {
+					if (currentConnection === connection)
+						diagnostics.receive(message);
+					return;
+				}
 				// Ignore our own broadcasts; apply peers' changes locally without
 				// re-broadcasting (that would loop).
 				if (message.origin === instanceId) {
@@ -3081,10 +3102,16 @@ export const createSyncEngine = (
 					originVersion: message.originVersion ?? 0
 				});
 			});
+			currentConnection = connection;
+			diagnostics.connect(bus);
 			clusterBus = bus;
 
 			return async () => {
-				clusterBus = undefined;
+				if (currentConnection === connection) {
+					currentConnection = undefined;
+					diagnostics.disconnect();
+					clusterBus = undefined;
+				}
 				await unsubscribe();
 			};
 		},

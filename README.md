@@ -926,3 +926,27 @@ platform clusterBus. A push-only platform runtime cannot join a cluster.
 Pass adapter values such as `rgaText` and `yjsText` directly to
 `engine.registerCrdt('docs', { body: rgaText })`. Doctor verifies declared
 contracts without running the application or contacting a transport.
+
+### Checking delivery across live replicas
+
+On a trusted shared channel set `respondToClusterProbes: true` in the engine
+options for each participating replica. Use distinct stable instance IDs.
+Replies are disabled by default. From a private operator task on engine A,
+after connecting the bus, supply the expected IDs from deployment inventory.
+
+```ts
+const report = await engine.probeCluster({expectedPeers: ["B", "C"], timeoutMs: 2000})
+await Bun.write("sync-report.json", JSON.stringify(report))
+```
+
+Run `absolute doctor --sync --evidence sync-report.json` within one minute
+using Doctor 0.18. The report contains counts only. Doctor expects one remote
+JavaScript runtime per peer. Engines sharing a runtime trigger a warning.
+Repeat from each origin for full coverage. The probe sends one empty batch
+and waits the whole window for replies, including duplicate identities.
+No application rows are changed. Transports must preserve the probe field.
+A missing reply may indicate a disabled responder, an older version, a
+partition or a timeout. A completed window alone does not mean all peers replied.
+This measures bus round trips, not database commits or client subscriptions.
+Runtime markers do not identify physical machines. Reports are unsigned
+operational snapshots, so only accept them from trusted operators.

@@ -27,6 +27,13 @@ export type ClusterChange = {
 };
 
 export type ClusterMessage = {
+	/** Reserved for opt-in round trips. Always sent with an empty changes array. */
+	probe?: {
+		type: 'request' | 'reply';
+		id: string;
+		sender: string;
+		runtime: string;
+	};
 	/** The instance that produced these changes (so peers ignore their own). */
 	origin: string;
 	/**

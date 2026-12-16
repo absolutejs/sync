@@ -208,3 +208,5 @@ export type {
 	SyncConnection,
 	SyncConnectionOptions
 } from './connection';
+
+export type { ClusterProbeOptions, ClusterProbeReport } from './clusterProbe';
