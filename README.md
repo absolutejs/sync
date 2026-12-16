@@ -912,3 +912,17 @@ PostgreSQL revision feeds accept both `tasks` and schema-qualified names such as
 `tables` dependencies. Existing unqualified names keep their revision keys;
 when qualifying an existing dependency, update its migration and subscription
 together. Do not list both `tasks` and `public.tasks` for the same table.
+
+## Check configuration
+
+Run `absolute doctor --sync --production` or
+`bunx @absolutejs/doctor --sync --production` with Doctor 0.17.
+The in-memory cluster bus connects engines in one process. For multiple
+processes, connect each engine to the same Redis or PostgreSQL cluster
+channel. Use a distinct, stable instanceId per engine to preserve resume
+cursors across restarts. Doctor checks direct engine calls and the optional
+platform clusterBus. A push-only platform runtime cannot join a cluster.
+
+Pass adapter values such as `rgaText` and `yjsText` directly to
+`engine.registerCrdt('docs', { body: rgaText })`. Doctor verifies declared
+contracts without running the application or contacting a transport.
