@@ -6,6 +6,16 @@
 			"changes": [
 				{
 					"kind": "changed",
+					"summary": "Verify committed canary rows through fresh Sync clients and confirm cleanup."
+				}
+			],
+			"date": "2026-12-17",
+			"version": "4.2.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "changed",
 					"summary": "Measure opt-in engine round trips and detect missing or duplicate cluster identities.",
 					"symbols": [
 						"ClusterMessage",

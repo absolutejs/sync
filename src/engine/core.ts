@@ -210,3 +210,8 @@ export type {
 } from './connection';
 
 export type { ClusterProbeOptions, ClusterProbeReport } from './clusterProbe';
+export { probeSyncDelivery } from './deliveryProbe';
+export type {
+	DeliveryProbeOptions,
+	DeliveryProbeReport
+} from './deliveryProbe';

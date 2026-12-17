@@ -950,3 +950,40 @@ partition or a timeout. A completed window alone does not mean all peers replied
 This measures bus round trips, not database commits or client subscriptions.
 Runtime markers do not identify physical machines. Reports are unsigned
 operational snapshots, so only accept them from trusted operators.
+
+### Verifying a committed row reaches clients
+
+Use `probeSyncDelivery` from `@absolutejs/sync/engine` in a private operator
+task with a dedicated, access-controlled collection. This test writes one
+real synthetic row and deletes it. Never point it at business records.
+Run only with trusted socket URLs. The example assumes an existing
+`sync_canaries` collection and registered insert and delete mutations.
+The reader uses an independent database connection outside the mutation transaction.
+
+```ts
+const report = await probeSyncDelivery({
+  collection: "sync_canaries",
+  targets: [{ url: replicaB }, { url: replicaC }],
+  write: id => engine.runMutation("insertCanary", { id }, operator),
+  read: async id =>
+    (await reader`select id from sync_canaries where id = ${id}`)[0] ?? null,
+  remove: id => engine.runMutation("deleteCanary", { id }, operator),
+})
+await Bun.write("delivery.json", JSON.stringify(report))
+```
+
+Run `absolute doctor --sync --evidence delivery.json` with Doctor 0.19
+within one minute. Check for a complete run, independent commit visibility,
+delivery to every client and verified removal. Each target opens a fresh
+Sync collection without cache, optimistic edits or reconnect. Supply the same
+serializer and authentication as your application. The probe requires no
+replica responders or engine inventory. It verifies the supplied routes,
+which may reach the same backend behind a load balancer. Use a separate
+cluster probe for identity checks. Neither check proves rendering on user devices.
+
+Use an idempotent remove, honor the AbortSignal passed to each callback and
+expire stale canaries in the database. The main window defaults to five seconds,
+with up to five additional seconds for cleanup. After an ambiguous write the
+probe waits for settlement before removing the row. A late write can trigger a
+late cleanup attempt. Treat unverified cleanup as a failure. The report contains
+no row IDs, connection URLs or exception text.
