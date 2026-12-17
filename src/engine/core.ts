@@ -44,7 +44,9 @@ export type {
 } from './dataflow';
 export type {
 	ChangeSource,
+	ChangeSourceState,
 	EmitChange,
+	SourceProbeResult,
 	ParsedChange,
 	RowChange,
 	RowKey,

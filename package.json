@@ -1,6 +1,6 @@
 {
 	"name": "@absolutejs/sync",
-	"version": "4.2.0",
+	"version": "4.3.0",
 	"description": "Lightweight reactive-push and write-behind-cache primitives for Elysia and the AbsoluteJS ecosystem — kill polling and keep a remote store off your hot path, without adopting a whole sync-engine backend.",
 	"repository": {
 		"type": "git",
@@ -82,6 +82,11 @@
 			"browser": "./dist/engine/browser.js",
 			"import": "./dist/engine/index.js",
 			"default": "./dist/engine/index.js"
+		},
+		"./health": {
+			"types": "./dist/health.d.ts",
+			"import": "./dist/health.js",
+			"default": "./dist/health.js"
 		},
 		"./postgres": {
 			"types": "./dist/adapters/postgres/index.d.ts",
@@ -235,7 +240,8 @@
 		"react": ">=19.2.8 <20",
 		"svelte": ">=5.56.7 <6",
 		"vue": ">=3.5.40 <4",
-		"@tanstack/db": ">=0.6.16 <0.7"
+		"@tanstack/db": ">=0.6.16 <0.7",
+		"@absolutejs/health": ">=0.6.0 <1.0.0"
 	},
 	"peerDependenciesMeta": {
 		"@absolutejs/isolated-jsc": {
@@ -267,6 +273,9 @@
 		},
 		"@tanstack/db": {
 			"optional": true
+		},
+		"@absolutejs/health": {
+			"optional": true
 		}
 	},
 	"dependencies": {
@@ -277,6 +286,7 @@
 	"devDependencies": {
 		"@absolutejs/absolute": "^0.20.0-beta.0",
 		"@absolutejs/changelog": "^0.10.0",
+		"@absolutejs/health": "^0.6.0",
 		"@absolutejs/isolated-jsc": "0.15.0",
 		"@angular/core": "21.2.18",
 		"@elysia/cron": "2.0.0-rc.0",

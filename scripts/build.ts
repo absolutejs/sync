@@ -16,6 +16,7 @@ const serverBuild = await Bun.build({
 		'src/testing.ts',
 		'src/codeMode.ts',
 		'src/engine/index.ts',
+		'src/health.ts',
 		'src/mcp/index.ts',
 		'src/adapters/drizzle/index.ts',
 		'src/adapters/prisma/index.ts',

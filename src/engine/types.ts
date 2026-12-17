@@ -52,4 +52,37 @@ export type ParsedChange = {
 export type ChangeSource = {
 	start: (emit: EmitChange) => void | Promise<void>;
 	stop: () => void | Promise<void>;
+	/** Shown in metrics and health, e.g. `'postgres:absolute_sync'`. */
+	name?: string;
+	/**
+	 * Whether the source is receiving right now, as the source knows it:
+	 * a dropped connection or a failing poll. Without it the engine only
+	 * knows that `start` resolved.
+	 */
+	state?: () => ChangeSourceState;
+	/**
+	 * Prove the source still delivers, end to end, without a business
+	 * write: resolve once a heartbeat sent through the same path came back
+	 * (a NOTIFY heard on LISTEN, a poll that completed). Reject or stay
+	 * pending past the signal on failure. Heartbeats are never emitted as
+	 * changes.
+	 */
+	probe?: (signal: AbortSignal) => Promise<void>;
+};
+
+/** What a {@link ChangeSource} knows about its own connection. */
+export type ChangeSourceState = {
+	connected: boolean;
+	/** The last failure (a dropped connection, a failed poll), if any. */
+	lastError: string | null;
+	lastErrorAt: number | null;
+};
+
+/** One source's answer to {@link SyncEngine.probeSources}. */
+export type SourceProbeResult = {
+	name: string;
+	ok: boolean;
+	latencyMs: number;
+	/** Why it failed: the error, or that it did not come back in time. */
+	error: string | null;
 };

@@ -82,6 +82,13 @@ export type PostgresChangeSourceOptions = {
 	 * to log the skip so you can detect oversized rows in production.
 	 */
 	onSkip?: (payload: string, reason: 'parse-failed') => void;
+	/**
+	 * Send a NOTIFY on the channel, e.g. `(channel, payload) => sql.notify(channel, payload)`.
+	 * With it the source can prove its LISTEN still hears: `probe` sends a
+	 * heartbeat and resolves when it comes back. Heartbeats are never
+	 * emitted as changes. Added in 4.3.0.
+	 */
+	notify?: (channel: string, payload: string) => Promise<unknown>;
 };
 
 /**
@@ -96,6 +103,22 @@ export type PostgresChangeSourceOptions = {
  *   })
  * );
  */
+/* A heartbeat is `{"absolute_sync_heartbeat":"<id>"}`: never a change. */
+const HEARTBEAT_KEY = 'absolute_sync_heartbeat';
+const heartbeatId = (payload: string) => {
+	if (!payload.includes(HEARTBEAT_KEY)) return undefined;
+	try {
+		const data: unknown = JSON.parse(payload);
+		const id =
+			typeof data === 'object' && data !== null
+				? (data as Record<string, unknown>)[HEARTBEAT_KEY]
+				: undefined;
+		return typeof id === 'string' ? id : undefined;
+	} catch {
+		return undefined;
+	}
+};
+
 export const postgresChangeSource = (
 	options: PostgresChangeSourceOptions
 ): ChangeSource => {
@@ -103,23 +126,75 @@ export const postgresChangeSource = (
 	const parse = options.parse ?? parseNotification;
 	const onSkip = options.onSkip;
 	let unlisten: (() => void | Promise<void>) | undefined;
+	let connected = false;
+	let lastError: string | null = null;
+	let lastErrorAt: number | null = null;
+	const heartbeats = new Map<string, () => void>();
+	const notify = options.notify;
 
-	return {
+	const source: ChangeSource = {
+		name: `postgres:${channel}`,
+		state: () => ({ connected, lastError, lastErrorAt }),
 		start: async (emit) => {
-			unlisten = await options.listen(channel, (payload) => {
-				const parsed = parse(payload);
-				if (parsed === undefined) {
-					onSkip?.(payload, 'parse-failed');
-					return;
-				}
-				void emit(parsed.table, parsed.change);
-			});
+			try {
+				unlisten = await options.listen(channel, (payload) => {
+					const heartbeat = heartbeatId(payload);
+					if (heartbeat !== undefined) {
+						heartbeats.get(heartbeat)?.();
+						return;
+					}
+					const parsed = parse(payload);
+					if (parsed === undefined) {
+						onSkip?.(payload, 'parse-failed');
+						return;
+					}
+					void emit(parsed.table, parsed.change);
+				});
+				connected = true;
+			} catch (error) {
+				lastError =
+					error instanceof Error ? error.message : String(error);
+				lastErrorAt = Date.now();
+				throw error;
+			}
 		},
 		stop: async () => {
+			connected = false;
 			await unlisten?.();
 			unlisten = undefined;
 		}
 	};
+	if (notify !== undefined) {
+		source.probe = (signal) =>
+			new Promise<void>((resolve, reject) => {
+				const id = crypto.randomUUID();
+				const finish = (error?: unknown) => {
+					heartbeats.delete(id);
+					signal.removeEventListener('abort', aborted);
+					if (error === undefined) {
+						resolve();
+						return;
+					}
+					lastError =
+						error instanceof Error ? error.message : String(error);
+					lastErrorAt = Date.now();
+					reject(error);
+				};
+				const aborted = () =>
+					finish(
+						new Error(
+							'the heartbeat NOTIFY did not come back on LISTEN'
+						)
+					);
+				signal.addEventListener('abort', aborted, { once: true });
+				heartbeats.set(id, () => finish());
+				notify(channel, JSON.stringify({ [HEARTBEAT_KEY]: id })).catch(
+					(error: unknown) => finish(error)
+				);
+			});
+	}
+
+	return source;
 };
 
 export type PostgresNotifyTriggerOptions = {
