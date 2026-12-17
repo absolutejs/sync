@@ -197,7 +197,8 @@ describe('connectSource', () => {
 			changesReceived: 0,
 			connected: 0,
 			lastChangeAgeMs: null,
-			lastChangeAt: null
+			lastChangeAt: null,
+			sources: []
 		});
 
 		let emit: EmitChange | undefined;

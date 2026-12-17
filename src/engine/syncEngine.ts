@@ -70,7 +70,13 @@ import {
 	type ClusterProbeReport
 } from './clusterProbe';
 import type { ClusterBus } from './cluster';
-import type { ChangeSource, RowChange, RowKey, ViewDiff } from './types';
+import type {
+	ChangeSource,
+	RowChange,
+	RowKey,
+	SourceProbeResult,
+	ViewDiff
+} from './types';
 
 /**
  * Which fields of a `Row` are CRDT values, and the {@link CrdtMergeable} backend
@@ -289,6 +295,15 @@ export type SyncEngine = {
 	connectCluster: (bus: ClusterBus) => Promise<() => Promise<void>>;
 	/** Check expected peers on this engine's active bus without emitting data changes. */
 	probeCluster: (options: ClusterProbeOptions) => Promise<ClusterProbeReport>;
+	/**
+	 * Test every connected source that supports it end to end (see
+	 * {@link ChangeSource.probe}): a heartbeat through the same path, never
+	 * a business write. Sources without `probe` are left out. Added in 4.3.0.
+	 */
+	probeSources: (options?: {
+		timeoutMs?: number;
+		signal?: AbortSignal;
+	}) => Promise<SourceProbeResult[]>;
 	/** Active subscription count, optionally for one collection. */
 	subscriptionCount: (collection?: string) => number;
 	/** Register a mutation definition (see {@link defineMutation}). */
@@ -1326,6 +1341,12 @@ export const createSyncEngine = (
 	// wired-but-silent feed; `lastChangeAt` ages let external alerting catch a
 	// feed that went quiet). Aggregates across every `connectSource`.
 	let connectedSources = 0;
+	// 4.3.0: each connected source, for its own state and probe.
+	const liveSources = new Map<
+		symbol,
+		{ source: ChangeSource; name: string }
+	>();
+	let sourceSequence = 0;
 	let sourceChangesReceived = 0;
 	let sourceLastChangeAt: number | null = null;
 
@@ -3068,14 +3089,71 @@ export const createSyncEngine = (
 				return applyChange(table, change);
 			});
 			connectedSources += 1;
+			sourceSequence += 1;
+			const handle = Symbol('source');
+			liveSources.set(handle, {
+				name: source.name ?? `source-${sourceSequence}`,
+				source
+			});
 			let stopped = false;
 			return async () => {
 				if (!stopped) {
 					stopped = true;
 					connectedSources -= 1;
+					liveSources.delete(handle);
 				}
 				await source.stop();
 			};
+		},
+
+		probeSources: async ({ timeoutMs = 5000, signal } = {}) => {
+			const probing = [...liveSources.values()].filter(
+				(entry) => entry.source.probe !== undefined
+			);
+			return Promise.all(
+				probing.map(async ({ name, source }) => {
+					const started = Date.now();
+					const controller = new AbortController();
+					const abort = () => controller.abort();
+					signal?.addEventListener('abort', abort, { once: true });
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					const late = new Promise<never>((_, reject) => {
+						timer = setTimeout(() => {
+							controller.abort();
+							reject(
+								new Error(
+									`no heartbeat back within ${timeoutMs} ms`
+								)
+							);
+						}, timeoutMs);
+					});
+					try {
+						await Promise.race([
+							source.probe?.(controller.signal),
+							late
+						]);
+						return {
+							error: null,
+							latencyMs: Date.now() - started,
+							name,
+							ok: true
+						};
+					} catch (error) {
+						return {
+							error:
+								error instanceof Error
+									? error.message
+									: String(error),
+							latencyMs: Date.now() - started,
+							name,
+							ok: false
+						};
+					} finally {
+						clearTimeout(timer);
+						signal?.removeEventListener('abort', abort);
+					}
+				})
+			);
 		},
 
 		probeCluster: diagnostics.probe,
@@ -3943,9 +4021,33 @@ export const createSyncEngine = (
 				schedules: {
 					registered: schedules.size
 				},
+				fences: {
+					active: activeFences.size,
+					reason:
+						[...activeFences].sort(
+							(a, b) => a.fencedAt - b.fencedAt
+						)[0]?.reason ?? null
+				},
+				limits: {
+					mutationConcurrency: options.mutationConcurrency ?? null,
+					mutationQueueLimit: options.mutationQueueLimit ?? null,
+					subscriptionLimit: options.subscriptionLimit?.max ?? null
+				},
 				source: {
 					changesReceived: sourceChangesReceived,
 					connected: connectedSources,
+					sources: [...liveSources.values()].map(
+						({ name, source }) => {
+							const state = source.state?.();
+							return {
+								connected: state?.connected ?? null,
+								lastError: state?.lastError ?? null,
+								lastErrorAt: state?.lastErrorAt ?? null,
+								name,
+								probeable: source.probe !== undefined
+							};
+						}
+					),
 					lastChangeAgeMs:
 						sourceLastChangeAt === null
 							? null

@@ -110,6 +110,12 @@ export const createPollingChangeSource = (
 	const onSkip = options.onSkip;
 	let cursor = options.startSeq ?? 0;
 	let running = false;
+	let failures = 0;
+	let lastError: string | null = null;
+	let lastErrorAt: number | null = null;
+	// Probes wait on this count: polls completed so far.
+	let completed = 0;
+	const waiting = new Set<() => void>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	const tick = async (emit: EmitChange): Promise<void> => {
@@ -132,7 +138,13 @@ export const createPollingChangeSource = (
 			if (rows.length > 0) {
 				await options.onProcessed?.(cursor);
 			}
+			failures = 0;
+			completed += 1;
+			for (const done of [...waiting]) done();
 		} catch (error) {
+			failures += 1;
+			lastError = error instanceof Error ? error.message : String(error);
+			lastErrorAt = Date.now();
 			onError(error);
 		}
 		if (running) {
@@ -143,6 +155,36 @@ export const createPollingChangeSource = (
 	};
 
 	return {
+		name: 'polling',
+		// Three failed polls in a row: the source is not receiving.
+		state: () => ({
+			connected: running && failures < 3,
+			lastError,
+			lastErrorAt
+		}),
+		// Resolves when a poll that began after the probe completes.
+		probe: (signal) =>
+			new Promise<void>((resolve, reject) => {
+				// The poll running now may have begun before the probe: wait
+				// for the one after it.
+				const target = completed + 2;
+				const done = () => {
+					if (completed < target) return;
+					waiting.delete(done);
+					resolve();
+				};
+				waiting.add(done);
+				signal.addEventListener(
+					'abort',
+					() => {
+						waiting.delete(done);
+						reject(
+							new Error(lastError ?? 'no poll completed in time')
+						);
+					},
+					{ once: true }
+				);
+			}),
 		start: async (emit) => {
 			if (running) {
 				return;

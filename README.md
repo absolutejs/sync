@@ -987,3 +987,59 @@ with up to five additional seconds for cleanup. After an ambiguous write the
 probe waits for settlement before removing the row. A late write can trigger a
 late cleanup attempt. Treat unverified cleanup as a failure. The report contains
 no row IDs, connection URLs or exception text.
+
+### Health checks for status pages
+
+`@absolutejs/sync/health` gives [`@absolutejs/health`](https://www.npmjs.com/package/@absolutejs/health)
+described checks for the engine. A status page reads them from
+`/readyz/describe` and watches each one.
+
+```ts
+import { createHealthChecker, healthPlugin } from "@absolutejs/health"
+import { createSyncHealthChecks } from "@absolutejs/sync/health"
+
+await engine.connectSource(
+  postgresChangeSource({
+    listen: async (channel, onNotify) =>
+      (await sql.listen(channel, onNotify)).unlisten,
+    notify: (channel, payload) => sql.notify(channel, payload),
+  }),
+)
+
+app.use(
+  healthPlugin(
+    createHealthChecker({
+      checks: [...createSyncHealthChecks(engine, { group: "App" })],
+    }),
+  ),
+)
+```
+
+| Check | Seen by | Fails when |
+| --- | --- | --- |
+| `sync_feed` | public, "Live updates" | a change source dropped its connection, or its heartbeat did not come back |
+| `sync_writes` | team | 25% of writes failed in the last 5 minutes (warns at 5%) |
+| `sync_fence` | team | a migration fence held writes for 10 minutes (warns at once) |
+| `sync_write_queue` | team | waiting writes reach 90% of `mutationQueueLimit` (warns at 50%) |
+| `sync_resume_window` | team | warns when the change log holds less than a minute |
+| `sync_subscriptions` | team | warns when a tenant holds 90% of `subscriptionLimit` |
+| `sync_schedules` | team | every recent scheduled run failed (warns on any failure) |
+| `sync_delivery` | public, opt in | a committed canary row did not reach every client |
+| `sync_cluster` | team, opt in | an expected peer did not answer on the bus |
+
+A quiet feed is healthy. `sync_feed` never reads silence as an outage:
+each source proves it still delivers with a heartbeat through the same path
+(a NOTIFY heard on LISTEN, a poll that completed) and heartbeats are never
+emitted as changes. Give `postgresChangeSource` a `notify` function to make it
+testable. Without one, the check can only report whether it is connected. Probes run at most
+every 30 seconds and the answer is reused in between. A check that cannot
+know yet passes for the first two minutes after start and reports what it
+would have said.
+
+`sync_delivery` writes a real synthetic row, as `probeSyncDelivery` above.
+Pass the same options plus `everyMs` (default five minutes) only for a
+dedicated canary collection. `sync_cluster` takes `expectedPeers()` and
+needs `respondToClusterProbes` on each peer.
+
+Every threshold is an option: `writes`, `fenceFailAfterMs`,
+`resumeWindowMs`, `windowMs`, `probeEveryMs`, `probeTimeoutMs`, `graceMs`.

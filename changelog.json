@@ -5,6 +5,37 @@
 		{
 			"changes": [
 				{
+					"detail": "A new subpath, `@absolutejs/sync/health`, gives `@absolutejs/health` described checks for the engine, ready for a status page to import from `/readyz/describe`. `sync_feed` (public, \"Live updates\") proves each change source end to end with a heartbeat instead of guessing from silence, so a quiet feed passes and a dropped LISTEN fails. `sync_writes` grades the mutation failure share over a window, `sync_fence` fails a migration fence left in place, `sync_write_queue` grades waiting writes against `mutationQueueLimit`, `sync_resume_window` warns when the change log turns over faster than a reconnect, `sync_subscriptions` warns when a tenant nears `subscriptionLimit`, and `sync_schedules` counts failing scheduled runs. Opt in to `sync_delivery` (a committed canary row through real client subscriptions, via `probeSyncDelivery`) and `sync_cluster` (every expected peer answers on the bus). `@absolutejs/health` is an optional peer used for types only.",
+					"kind": "added",
+					"summary": "Health checks for the Sync engine, described for status pages",
+					"symbols": [
+						"createSyncHealthChecks",
+						"SyncHealthOptions",
+						"SyncHealthEngine"
+					]
+				},
+				{
+					"detail": "A `ChangeSource` may now report `name`, `state()` (connected, last error) and `probe(signal)`, which proves delivery with a heartbeat through the same path and is never emitted as a change. `postgresChangeSource` reports its state and, given the new `notify` option, probes by sending a NOTIFY and waiting to hear it on its LISTEN. `createPollingChangeSource` reports a source that failed three polls in a row as not receiving, and probes by waiting for a fresh poll to complete. `engine.probeSources()` runs every probe with a timeout. `engine.metrics()` adds `source.sources` (each source and its own view of its connection), `fences` (active migration fences and the oldest reason) and `limits` (the configured mutation and subscription limits).",
+					"kind": "added",
+					"summary": "Change sources report their connection and can prove delivery; metrics show fences and limits",
+					"symbols": [
+						"ChangeSource",
+						"ChangeSourceState",
+						"SourceProbeResult",
+						"SyncEngine",
+						"EngineMetrics",
+						"postgresChangeSource",
+						"PostgresChangeSourceOptions",
+						"createPollingChangeSource"
+					]
+				}
+			],
+			"date": "2026-12-17",
+			"version": "4.3.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "Verify committed canary rows through fresh Sync clients and confirm cleanup."
 				}

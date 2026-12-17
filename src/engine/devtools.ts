@@ -125,6 +125,30 @@ export type EngineMetrics = {
 		lastChangeAt: number | null;
 		/** Wall-clock age of the most recent source change in ms, or `null`. */
 		lastChangeAgeMs: number | null;
+		/** Every connected source, with its own view of its connection
+		 *  when it reports one. Added in 4.3.0. */
+		sources: {
+			name: string;
+			/** `null` when the source does not report its state. */
+			connected: boolean | null;
+			lastError: string | null;
+			lastErrorAt: number | null;
+			/** Whether {@link SyncEngine.probeSources} can test it end to end. */
+			probeable: boolean;
+		}[];
+	};
+	/** Migration fences currently holding writes (see `fence`). Added in 4.3.0. */
+	fences: {
+		active: number;
+		/** The oldest active fence's reason, or `null`. */
+		reason: string | null;
+	};
+	/** The engine's configured limits, so a health check can grade against
+	 *  them. Added in 4.3.0. */
+	limits: {
+		mutationConcurrency: number | null;
+		mutationQueueLimit: number | null;
+		subscriptionLimit: number | null;
 	};
 };
 
