@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "changed",
+					"summary": "Upgrade the shared tracing dependency to Telemetry 0.5 and verify the tracing integration."
+				}
+			],
+			"date": "2026-12-21",
+			"version": "4.3.1"
+		},
+		{
+			"changes": [
+				{
 					"detail": "A new subpath, `@absolutejs/sync/health`, gives `@absolutejs/health` described checks for the engine, ready for a status page to import from `/readyz/describe`. `sync_feed` (public, \"Live updates\") proves each change source end to end with a heartbeat instead of guessing from silence, so a quiet feed passes and a dropped LISTEN fails. `sync_writes` grades the mutation failure share over a window, `sync_fence` fails a migration fence left in place, `sync_write_queue` grades waiting writes against `mutationQueueLimit`, `sync_resume_window` warns when the change log turns over faster than a reconnect, `sync_subscriptions` warns when a tenant nears `subscriptionLimit`, and `sync_schedules` counts failing scheduled runs. Opt in to `sync_delivery` (a committed canary row through real client subscriptions, via `probeSyncDelivery`) and `sync_cluster` (every expected peer answers on the bus). `@absolutejs/health` is an optional peer used for types only.",
 					"kind": "added",
 					"summary": "Health checks for the Sync engine, described for status pages",
