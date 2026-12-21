@@ -830,10 +830,6 @@ Run `bun run bench/run.ts`. Highlights (Bun 1.3, full results + methodology in
 the short version: live queries, optimistic writes, and conflict-free editing
 **without adopting a new backend** (it rides your own DB/ORM/server).
 
-## License
-
-MIT
-
 ### Transactional Postgres receipts and table revisions
 
 `@absolutejs/sync/postgres` exports `createPostgresMutationRunner` and
@@ -1043,3 +1039,7 @@ needs `respondToClusterProbes` on each peer.
 
 Every threshold is an option: `writes`, `fenceFailAfterMs`,
 `resumeWindowMs`, `windowMs`, `probeEveryMs`, `probeTimeoutMs`, `graceMs`.
+
+## License
+
+Business Source License 1.1. Production use is free except offering it as a competing hosted reactive sync engine, realtime database, or live-collaboration backend (such as Convex, Liveblocks, Zero, Replicache, ElectricSQL, RxDB Cloud, or PowerSync); see the Additional Use Grant in [LICENSE](./LICENSE). Converts to Apache 2.0 on May 29, 2030.
