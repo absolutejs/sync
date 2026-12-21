@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "The README's License section said MIT; the package is licensed under the Business Source License 1.1 (as package.json and LICENSE always said), and the section now names the Additional Use Grant and the Change Date"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "4.3.2"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "Upgrade the shared tracing dependency to Telemetry 0.5 and verify the tracing integration."
 				}
