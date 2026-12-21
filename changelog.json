@@ -6,6 +6,19 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "Leave ready immediately on disconnect and retain rows until a snapshot or catch-up diff restores readiness.",
+					"symbols": [
+						"createSyncCollection"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "4.3.3"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "The README's License section said MIT; the package is licensed under the Business Source License 1.1 (as package.json and LICENSE always said), and the section now names the Additional Use Grant and the Change Date"
 				}
 			],

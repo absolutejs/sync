@@ -21,7 +21,7 @@ export type SyncCollectionStatus = 'connecting' | 'ready' | 'closed';
 export type SyncCollectionState<T> = {
 	/** Visible rows: the server state with pending optimistic mutations applied. */
 	data: T[];
-	/** Connection/sync status. */
+	/** A dropped socket retains rows but leaves ready immediately. A snapshot or catch-up diff restores readiness. */
 	status: SyncCollectionStatus;
 	/** Last error message from the server, or `undefined`. */
 	error: unknown;
@@ -481,10 +481,11 @@ export const createSyncCollection = <T>(
 		if (closed) {
 			return;
 		}
-		setState({ status: 'connecting' });
+		if (state.status !== 'connecting') setState({ status: 'connecting' });
 		const ws = new Impl(options.url);
 		socket = ws;
 		ws.onopen = () => {
+			if (closed || ws !== socket) return;
 			connected = true;
 			ws.send(
 				serializer.encodeClient({
@@ -506,6 +507,7 @@ export const createSyncCollection = <T>(
 			}
 		};
 		ws.onmessage = (event) => {
+			if (closed || ws !== socket) return;
 			try {
 				const decoded = serializer.decode(event.data);
 				if (decoded !== null && typeof decoded === 'object') {
@@ -521,12 +523,16 @@ export const createSyncCollection = <T>(
 			}
 		};
 		ws.onclose = () => {
+			if (closed || ws !== socket) return;
+			socket = undefined;
 			connected = false;
-			if (closed || reconnectMs <= 0) {
+			if (reconnectMs <= 0) {
+				setState({ status: 'closed' });
 				return;
 			}
-			const delay = reconnectBackoff.nextDelay();
-			reconnectTimer = setTimeout(connect, delay);
+			reconnectTimer = setTimeout(connect, reconnectBackoff.nextDelay());
+			if (state.status !== 'connecting')
+				setState({ status: 'connecting' });
 		};
 	};
 

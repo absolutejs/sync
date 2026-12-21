@@ -196,6 +196,50 @@ describe('createSyncCollection', () => {
 		expect(store.get().status).toBe('closed');
 	});
 
+	test('loses readiness during backoff and resumes on an empty catch-up', async () => {
+		const store = make({ reconnectMs: 5 });
+		const observed: string[] = [];
+		store.subscribe((state) => observed.push(state.status));
+		const first = lastSocket();
+		first.open();
+		first.emit({
+			type: 'snapshot',
+			id: 's',
+			rows: [{ id: 1, status: 'open' }],
+			version: 4
+		});
+		first.fireClose();
+		expect(store.get().status).toBe('connecting');
+		expect(store.get().data).toHaveLength(1);
+		await Bun.sleep(30);
+		const next = lastSocket();
+		next.open();
+		expect(next.lastSent().since).toBe(4);
+		first.emit({ type: 'snapshot', id: 's', rows: [] });
+		expect(store.get().status).toBe('connecting');
+		next.emit({
+			type: 'diff',
+			id: 's',
+			added: [],
+			changed: [],
+			removed: [],
+			version: 4
+		});
+		first.fireClose();
+		expect(store.get().data).toHaveLength(1);
+		expect(observed).toEqual(['ready', 'connecting', 'ready']);
+		store.close();
+	});
+
+	test('leaves ready when retries are disabled', () => {
+		const store = make({ reconnectMs: 0 });
+		lastSocket().open();
+		lastSocket().emit({ type: 'snapshot', id: 's', rows: [] });
+		lastSocket().fireClose();
+		expect(store.get().status).toBe('closed');
+		store.close();
+	});
+
 	test('reconnects after an unexpected close and re-subscribes', async () => {
 		const store = make({ reconnectMs: 5 });
 		const first = lastSocket();
