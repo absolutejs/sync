@@ -451,6 +451,8 @@ const sessions = createWriteBehindCache({
 });
 
 sessions.set('s1', next); // synchronous; persists ~250ms later
+// A failed persist is retried with backoff (up to `maxRetryMs`, default 30 s)
+// and recorded as `write-behind:<name>.persist` under `sync_pack_stores`.
 const current = await sessions.get('s1'); // from memory
 await sessions.flush(); // on shutdown
 ```
@@ -1022,6 +1024,12 @@ app.use(
 | `sync_schedules` | team | every recent scheduled run failed (warns on any failure) |
 | `sync_delivery` | public, opt in | a committed canary row did not reach every client |
 | `sync_cluster` | team, opt in | an expected peer did not answer on the bus |
+| `sync_bus` | team | publishing to the cluster bus fails |
+| `sync_refetch` | team | a saved change can't be re-read for the people watching it |
+| `sync_source_reads` | team | a change source (Pub/Sub, a revisions table) fails to read |
+| `sync_pack_stores` | team | a pack store, the reaction claim or a write-behind persist fails |
+| `sync_pack_delivery` | team | a pack's sends fail (digest emails, mention alerts) |
+| `sync_crdt` | team | a stored collaborative document can't be decoded |
 
 A quiet feed is healthy. `sync_feed` never reads silence as an outage:
 each source proves it still delivers with a heartbeat through the same path
@@ -1039,6 +1047,25 @@ needs `respondToClusterProbes` on each peer.
 
 Every threshold is an option: `writes`, `fenceFailAfterMs`,
 `resumeWindowMs`, `windowMs`, `probeEveryMs`, `probeTimeoutMs`, `graceMs`.
+
+The last six checks read the Sync health log. The engine, adapters and packs
+record each call to a dependency there, keyed by part (`publish`,
+`digest.send`, `mutation:addTodo`), and each part is judged by itself.
+Refused credentials or missing tables fail at once. Any other failure fails
+after three in a row, or when half of at least five calls in the last 15
+minutes failed, and warns on any failure. Change these with
+`log: { windowMs, failAfter, exclude, describe }`.
+
+A package that knows what kind of failure an error is says so with
+`syncFailure(kind, message, { cause })`. Packages and apps can record their own
+calls with `recordSyncCall`, `watchSyncCalls` and `recordSyncProblem`, all from
+`@absolutejs/sync/health`. Only names and kinds are kept, never a row or an
+error message. The public `sync_feed` message says only what kind of failure
+it is, because a driver's message can name a host or user.
+
+A change that is saved but can't be sent to subscribers (a re-read that hits
+an outage) is recorded under `sync_refetch` and never retries the mutation.
+Retrying would write it twice.
 
 ## License
 

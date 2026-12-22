@@ -1,4 +1,5 @@
 import type { ChangeSource, EmitChange } from '../../engine/types';
+import { recordSyncCall } from '../../healthLog';
 
 const identifier = (value: string) => {
 	if (!/^[a-z_][a-z0-9_]{0,62}$/i.test(value))
@@ -76,6 +77,8 @@ export function createPostgresTableRevisionSource(
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let unlisten: (() => void | Promise<void>) | undefined;
 	let emit: EmitChange;
+	let lastError: string | null = null;
+	let lastErrorAt: number | null = null;
 	const seen = new Map<string, string>();
 	const interval = options.reconcileMs ?? 5000;
 	if (interval === false && !options.listen)
@@ -96,7 +99,13 @@ export function createPostgresTableRevisionSource(
 		try {
 			do {
 				pending = false;
-				const revisions = await options.read();
+				const revisions = await recordSyncCall(
+					'source',
+					'revisions.read',
+					() => options.read(),
+					Array.isArray
+				);
+				lastError = null;
 				if (stopped) break;
 				for (const row of revisions) {
 					if (seen.get(row.table) === row.revision) continue;
@@ -108,6 +117,8 @@ export function createPostgresTableRevisionSource(
 				}
 			} while (pending && !stopped);
 		} catch (error) {
+			lastError = error instanceof Error ? error.message : String(error);
+			lastErrorAt = Date.now();
 			report(error);
 		} finally {
 			running = false;
@@ -116,6 +127,13 @@ export function createPostgresTableRevisionSource(
 		}
 	};
 	return {
+		name: 'postgres:table-revisions',
+		// The last read failed: the feed check reports it as not receiving.
+		state: () => ({
+			connected: !stopped && lastError === null,
+			lastError,
+			lastErrorAt
+		}),
 		async start(nextEmit) {
 			if (!stopped) return;
 			stopped = false;
