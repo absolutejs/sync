@@ -177,7 +177,11 @@ export const mysqlBinlogChangeSource = (
 					return;
 				}
 				for (const parsed of parsedChanges) {
-					void emit(parsed.table, parsed.change);
+					// The engine records a change it could not apply; a
+					// notification can't be read again, so nothing is retried.
+					void Promise.resolve(
+						emit(parsed.table, parsed.change)
+					).catch(() => undefined);
 				}
 			});
 		},

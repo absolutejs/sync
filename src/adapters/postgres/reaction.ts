@@ -1,4 +1,5 @@
 import type { ChangeSource } from '../../engine/types';
+import { recordSyncFailure, recordSyncSuccess } from '../../healthLog';
 
 /** Server work that runs because something happened, never on a timer.
  *
@@ -58,7 +59,17 @@ export function createPostgresSignalReaction<Work>(
 
 	const pass = async () => {
 		for (;;) {
-			const claimed = await options.claim(batch);
+			// Claiming is the work table: record it so a database that
+			// refuses every claim shows, instead of waiting for a signal.
+			const key = `reaction:${options.channel}.claim`;
+			let claimed: Work[];
+			try {
+				claimed = await options.claim(batch);
+			} catch (error) {
+				recordSyncFailure('store', key, error);
+				throw error;
+			}
+			recordSyncSuccess('store', key);
 			if (stopped || claimed.length === 0) return;
 			let succeeded = 0;
 			for (const work of claimed) {

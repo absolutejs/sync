@@ -148,7 +148,11 @@ export const postgresChangeSource = (
 						onSkip?.(payload, 'parse-failed');
 						return;
 					}
-					void emit(parsed.table, parsed.change);
+					// The engine records a change it could not apply; a
+					// notification can't be read again, so nothing is retried.
+					void Promise.resolve(
+						emit(parsed.table, parsed.change)
+					).catch(() => undefined);
 				});
 				connected = true;
 			} catch (error) {
@@ -183,7 +187,7 @@ export const postgresChangeSource = (
 				const aborted = () =>
 					finish(
 						new Error(
-							'the heartbeat NOTIFY did not come back on LISTEN'
+							'timed out: the heartbeat NOTIFY did not come back on LISTEN'
 						)
 					);
 				signal.addEventListener('abort', aborted, { once: true });

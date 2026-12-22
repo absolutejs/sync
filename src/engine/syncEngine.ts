@@ -70,6 +70,11 @@ import {
 	type ClusterProbeReport
 } from './clusterProbe';
 import type { ClusterBus } from './cluster';
+import {
+	recordSyncCall,
+	recordSyncFailure,
+	recordSyncSuccess
+} from '../healthLog';
 import type {
 	ChangeSource,
 	RowChange,
@@ -1568,12 +1573,17 @@ export const createSyncEngine = (
 		// and serve cross-instance resume from their own log.
 		originVersion: number
 	) => {
-		if (clusterBus !== undefined && changes.length > 0) {
-			void clusterBus.publish({
-				changes,
-				origin: instanceId,
-				originVersion
-			});
+		const bus = clusterBus;
+		if (bus !== undefined && changes.length > 0) {
+			// A failed publish must not become an unhandled rejection (it
+			// can end the process); peers missing changes is recorded.
+			void recordSyncCall('bus', 'publish', () =>
+				bus.publish({
+					changes,
+					origin: instanceId,
+					originVersion
+				})
+			).catch(() => undefined);
 		}
 	};
 
@@ -2287,6 +2297,25 @@ export const createSyncEngine = (
 	 * a single net-merged diff per affected subscription. Used by mutations so a
 	 * client never renders a torn intermediate state mid-mutation.
 	 */
+	/**
+	 * Hand committed changes to subscribers and peers. The write is already
+	 * saved, so a failure here (a re-read that hits a database outage) is
+	 * recorded for health and never thrown back into a retry loop: re-running
+	 * the handler would write it twice.
+	 */
+	const fanOut = async (
+		key: string,
+		...batch: Parameters<typeof applyChangeBatch>
+	) => {
+		if (batch[0].length === 0) return;
+		try {
+			await applyChangeBatch(...batch);
+			recordSyncSuccess('refetch', key);
+		} catch (error) {
+			recordSyncFailure('refetch', key, error);
+		}
+	};
+
 	const applyChangeBatch = async (
 		changes: { table: string; change: RowChange<unknown> }[],
 		shouldBroadcast = true,
@@ -3083,16 +3112,26 @@ export const createSyncEngine = (
 			applyChange(table, change as RowChange<unknown>),
 
 		connectSource: async (source) => {
+			sourceSequence += 1;
+			const sourceName = source.name ?? `source-${sourceSequence}`;
 			await source.start((table, change) => {
 				sourceChangesReceived += 1;
 				sourceLastChangeAt = Date.now();
-				return applyChange(table, change);
+				// Recorded, then passed on: a polling source keeps its cursor
+				// and reads the change again.
+				const key = `source:${sourceName}`;
+				return applyChange(table, change as RowChange<unknown>).then(
+					() => recordSyncSuccess('refetch', key),
+					(error: unknown) => {
+						recordSyncFailure('refetch', key, error);
+						throw error;
+					}
+				);
 			});
 			connectedSources += 1;
-			sourceSequence += 1;
 			const handle = Symbol('source');
 			liveSources.set(handle, {
-				name: source.name ?? `source-${sourceSequence}`,
+				name: sourceName,
 				source
 			});
 			let stopped = false;
@@ -3175,7 +3214,7 @@ export const createSyncEngine = (
 				// against them. Pre-1.17 buses that don't carry originVersion
 				// default to 0 (any cross-instance resume falls back to a
 				// snapshot — matches pre-1.17 behavior exactly).
-				void applyChangeBatch(message.changes, false, {
+				void fanOut('peer', message.changes, false, {
 					origin: message.origin,
 					originVersion: message.originVersion ?? 0
 				});
@@ -3426,7 +3465,8 @@ export const createSyncEngine = (
 								buffered = executed.buffered;
 								result = executed.result;
 							}
-							if (!replayed) await applyChangeBatch(buffered);
+							if (!replayed)
+								await fanOut(`mutation:${name}`, buffered);
 							mutationsCompleted += 1;
 							emitActivity({
 								type: 'mutation',
@@ -3583,7 +3623,7 @@ export const createSyncEngine = (
 					runInTransaction !== undefined
 						? await runInTransaction((tx) => runBatch(tx))
 						: await runBatch(undefined);
-				await applyChangeBatch(accumulated);
+				await fanOut('mutation-batch', accumulated);
 				emitActivity({
 					type: 'mutationBatch',
 					at: Date.now(),
@@ -3641,7 +3681,7 @@ export const createSyncEngine = (
 						runInTransaction !== undefined
 							? await runInTransaction((tx) => runHandler(tx))
 							: await runHandler(undefined);
-					await applyChangeBatch(buffered);
+					await fanOut(`schedule:${name}`, buffered);
 					emitActivity({
 						type: 'schedule',
 						at: Date.now(),

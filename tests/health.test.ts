@@ -97,10 +97,10 @@ describe('sync_feed', () => {
 		const broken = await run(checksShort, 'sync_feed');
 		expect(broken.status).toBe('fail');
 		expect(broken.message).toBe(
-			'postgres:absolute_sync: the heartbeat NOTIFY did not come back on LISTEN'
+			'postgres:absolute_sync: heartbeat failed: it doesn’t answer in time'
 		);
 		expect(engine.metrics().source.sources[0]?.lastError).toBe(
-			'the heartbeat NOTIFY did not come back on LISTEN'
+			'timed out: the heartbeat NOTIFY did not come back on LISTEN'
 		);
 	});
 
@@ -161,7 +161,9 @@ describe('sync_feed', () => {
 		const broken = await run(checks, 'sync_feed');
 		expect(broken.status).toBe('fail');
 		expect(broken.message).toBe(
-			'polling is not receiving: database unreachable'
+			// The driver's text can name a host or user: the public message
+			// says only what kind of failure it is.
+			'polling is not receiving'
 		);
 	});
 });
@@ -333,7 +335,13 @@ describe('cluster and description', () => {
 			'sync_write_queue',
 			'sync_resume_window',
 			'sync_subscriptions',
-			'sync_schedules'
+			'sync_schedules',
+			'sync_bus',
+			'sync_refetch',
+			'sync_source_reads',
+			'sync_pack_stores',
+			'sync_pack_delivery',
+			'sync_crdt'
 		]);
 		expect(
 			listed.every(

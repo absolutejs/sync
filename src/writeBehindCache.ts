@@ -1,4 +1,11 @@
+import { recordSyncFailure, recordSyncSuccess } from './healthLog';
+
 export type WriteBehindCacheOptions<K, V> = {
+	/** Names this cache in Sync's health log (`sync_pack_stores`), as
+	 *  `write-behind:<name>.persist`. Default `cache`. */
+	name?: string;
+	/** Longest wait between retries of a failed persist. Default 30 s. */
+	maxRetryMs?: number;
 	/**
 	 * Read a value from the durable store on a cache miss. Called at most once per
 	 * key until the entry is evicted.
@@ -21,8 +28,9 @@ export type WriteBehindCacheOptions<K, V> = {
 	evict?: (value: V, key: K) => boolean;
 	/**
 	 * Called when a background persist throws. The cache stays authoritative and the
-	 * key re-persists on its next `set`, so a transient durable-store blip does not
-	 * drop live state. Defaults to a no-op.
+	 * key is retried with backoff (and re-persists on its next `set`), so a durable
+	 * store blip doesn't drop live state. Every failure is also recorded in Sync's
+	 * health log. Defaults to a no-op.
 	 */
 	onPersistError?: (error: unknown, key: K) => void;
 };
@@ -63,6 +71,9 @@ export const createWriteBehindCache = <K, V>(
 	const debounceMs = options.debounceMs ?? 250;
 	const cache = new Map<K, V>();
 	const timers = new Map<K, ReturnType<typeof setTimeout>>();
+	const failures = new Map<K, number>();
+	const maxRetryMs = options.maxRetryMs ?? 30_000;
+	const healthKey = `write-behind:${options.name ?? 'cache'}`;
 
 	const persist = async (key: K) => {
 		timers.delete(key);
@@ -72,24 +83,39 @@ export const createWriteBehindCache = <K, V>(
 		}
 		try {
 			await options.persist(key, value);
+			failures.delete(key);
+			recordSyncSuccess('store', `${healthKey}.persist`);
 			if (options.evict?.(value, key)) {
 				cache.delete(key);
 			}
 		} catch (error) {
-			options.onPersistError?.(error, key);
+			recordSyncFailure('store', `${healthKey}.persist`, error);
+			// The value lives only in memory until a persist works: retry
+			// rather than wait for the next `set`, which may never come.
+			const attempt = (failures.get(key) ?? 0) + 1;
+			failures.set(key, attempt);
+			schedulePersist(
+				key,
+				Math.min(maxRetryMs, debounceMs * 2 ** attempt)
+			);
+			try {
+				options.onPersistError?.(error, key);
+			} catch {
+				/* An observer can't stop the retry. */
+			}
 		}
 	};
 
-	const schedulePersist = (key: K) => {
+	const schedulePersist = (key: K, delayMs = debounceMs) => {
 		if (timers.has(key)) {
 			return;
 		}
-		timers.set(
-			key,
-			setTimeout(() => {
-				void persist(key);
-			}, debounceMs)
-		);
+		const timer = setTimeout(() => {
+			void persist(key);
+		}, delayMs);
+		// A retry must not keep a process alive that is shutting down.
+		if (delayMs !== debounceMs) timer.unref?.();
+		timers.set(key, timer);
 	};
 
 	return {
@@ -117,6 +143,7 @@ export const createWriteBehindCache = <K, V>(
 				timers.delete(key);
 			}
 			cache.delete(key);
+			failures.delete(key);
 			await options.remove?.(key);
 		},
 		keys: () => cache.keys(),

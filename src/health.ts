@@ -21,6 +21,11 @@ import type {
 	ClusterProbeReport
 } from './engine/clusterProbe';
 import type { SourceProbeResult } from './engine/types';
+import { syncFailureKind } from './healthLog';
+import { createSyncLogChecks, type SyncLogCheckOptions } from './logChecks';
+
+export * from './healthLog';
+export type { SyncLogCheckName, SyncLogCheckOptions } from './logChecks';
 
 /** The parts of a `SyncEngine` the checks read. */
 export type SyncHealthEngine = {
@@ -63,8 +68,29 @@ export type SyncHealthOptions = {
 		everyMs?: number;
 		timeoutMs?: number;
 	};
+	/** The checks over what the engine, adapters and packs record (cluster
+	 *  bus, re-reads after a change, change source reads, pack stores,
+	 *  sends, collaborative documents). */
+	log?: SyncLogCheckOptions;
 	/** For tests. */
 	now?: () => number;
+};
+
+/* `sync_feed` is public: a driver's message can carry a host, a user or a
+ * database name, so the public message says only what kind of failure it is.
+ * The full text stays in `observed`, which status pages don't show. */
+const KIND_WORDS: Record<string, string> = {
+	busy: 'it is out of capacity',
+	credentials: 'it refuses the app’s credentials',
+	down: 'it can’t be reached',
+	permission: 'it refuses the app’s role',
+	schema: 'its tables are missing',
+	timeout: 'it doesn’t answer in time'
+};
+const publicReason = (text: string | null | undefined) => {
+	if (!text) return '';
+	const words = KIND_WORDS[syncFailureKind(new Error(text))];
+	return words ? `: ${words}` : '';
 };
 
 const SOURCE = '@absolutejs/sync';
@@ -137,10 +163,19 @@ export const createSyncHealthChecks = (
 					message: down
 						.map(
 							(entry) =>
-								`${entry.name} is not receiving${entry.lastError ? `: ${entry.lastError}` : ''}`
+								`${entry.name} is not receiving${publicReason(entry.lastError)}`
 						)
 						.join('; '),
-					observed: { sources: source.sources },
+					observed: {
+						sources: source.sources.map(
+							({ lastError, ...entry }) => ({
+								...entry,
+								lastError: lastError
+									? syncFailureKind(new Error(lastError))
+									: lastError
+							})
+						)
+					},
 					status: 'fail'
 				});
 			const probes = await probeSources();
@@ -150,10 +185,17 @@ export const createSyncHealthChecks = (
 					message: failed
 						.map(
 							(probe) =>
-								`${probe.name}: ${probe.error ?? 'failed'}`
+								`${probe.name}: heartbeat failed${publicReason(probe.error)}`
 						)
 						.join('; '),
-					observed: { probes },
+					observed: {
+						probes: probes.map(({ error, ...probe }) => ({
+							...probe,
+							error: error
+								? syncFailureKind(new Error(error))
+								: error
+						}))
+					},
 					status: 'fail'
 				});
 			const untested = source.sources
@@ -449,7 +491,7 @@ export const createSyncHealthChecks = (
 		name: 'sync_schedules'
 	};
 
-	const checks = [
+	const checks: HealthCheckDefinition[] = [
 		feed,
 		writes,
 		fence,
@@ -528,6 +570,8 @@ export const createSyncHealthChecks = (
 			timeoutMs: timeoutMs + 1000
 		});
 	}
+
+	checks.push(...createSyncLogChecks({ ...options.log, group, grace, now }));
 
 	return checks;
 };
