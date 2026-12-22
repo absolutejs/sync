@@ -1059,8 +1059,10 @@ minutes failed, and warns on any failure. Change these with
 A package that knows what kind of failure an error is says so with
 `syncFailure(kind, message, { cause })`. Packages and apps can record their own
 calls with `recordSyncCall`, `watchSyncCalls` and `recordSyncProblem`, all from
-`@absolutejs/sync/health`. Only names and kinds are kept, never a row or an
-error message. The public `sync_feed` message says only what kind of failure
+`@absolutejs/sync/health`. `watchSyncStore(series, name, store)` records a
+pack-shaped store in one call: its own methods and the `reader` and `writer` it
+hands the engine, as `name.getById`, `name.reader.all`, `name.writer.insert`.
+Only names and kinds are kept, never a row or an error message. The public `sync_feed` message says only what kind of failure
 it is, because a driver's message can name a host or user.
 
 A change that is saved but can't be sent to subscribers (a re-read that hits
