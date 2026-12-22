@@ -73,7 +73,9 @@ import type { ClusterBus } from './cluster';
 import {
 	recordSyncCall,
 	recordSyncFailure,
-	recordSyncSuccess
+	recordSyncProblem,
+	recordSyncSuccess,
+	syncFailureKind
 } from '../healthLog';
 import type {
 	ChangeSource,
@@ -1914,10 +1916,25 @@ export const createSyncEngine = (
 			if (incoming[field] === undefined) {
 				continue;
 			}
-			merged[field] = adapter.merge(
-				base?.[field] ?? adapter.empty(),
-				incoming[field]
-			);
+			// Recorded for sync_crdt: a stored document that won't decode fails
+			// the write, and the check says which field. A merge is computation
+			// on stored state, so a failure with no clearer kind is "invalid".
+			const key = `${table}.${field}`;
+			try {
+				merged[field] = adapter.merge(
+					base?.[field] ?? adapter.empty(),
+					incoming[field]
+				);
+			} catch (error) {
+				const kind = syncFailureKind(error);
+				recordSyncProblem(
+					'crdt',
+					key,
+					kind === 'error' ? 'invalid' : kind
+				);
+				throw error;
+			}
+			recordSyncSuccess('crdt', key);
 		}
 		return merged;
 	};

@@ -1024,12 +1024,12 @@ app.use(
 | `sync_schedules` | team | every recent scheduled run failed (warns on any failure) |
 | `sync_delivery` | public, opt in | a committed canary row did not reach every client |
 | `sync_cluster` | team, opt in | an expected peer did not answer on the bus |
-| `sync_bus` | team | publishing to the cluster bus fails |
+| `sync_bus` | team | publishing to the cluster bus fails; with `sync-bus-pg` or `sync-bus-redis`, also subscribing, the listener's self-probe, or received messages |
 | `sync_refetch` | team | a saved change can't be re-read for the people watching it |
 | `sync_source_reads` | team | a change source (Pub/Sub, a revisions table) fails to read |
 | `sync_pack_stores` | team | a pack store, the reaction claim or a write-behind persist fails |
 | `sync_pack_delivery` | team | a pack's sends fail (digest emails, mention alerts) |
-| `sync_crdt` | team | a stored collaborative document can't be decoded |
+| `sync_crdt` | team | a stored collaborative document can't be merged on write (the engine records each `registerCrdt` field as `table.field`) |
 
 A quiet feed is healthy. `sync_feed` never reads silence as an outage:
 each source proves it still delivers with a heartbeat through the same path
