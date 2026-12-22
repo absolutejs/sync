@@ -149,3 +149,37 @@ describe('engine.registerCrdt', () => {
 		expect(textOf(docs.get('shared')!.state)).toBe('world');
 	});
 });
+
+describe('engine.registerCrdt health', () => {
+	test('a stored document that will not merge fails the write and sync_crdt names the field', async () => {
+		const { clearSyncHealthLog, createSyncHealthChecks } =
+			await import('../src/health');
+		clearSyncHealthLog();
+		const { engine } = setup(false);
+		// A backend whose stored state won't decode, as a corrupt Yjs update.
+		engine.registerCrdt<DocRow>('doc', {
+			state: {
+				empty: () => ({ elements: [] }),
+				merge: () => {
+					throw new Error('Unexpected end of array');
+				}
+			}
+		});
+		for (let attempt = 0; attempt < 3; attempt += 1)
+			await expect(
+				engine.runMutation(
+					'doc:merge',
+					{ id: 'shared', state: { elements: [] } },
+					{}
+				)
+			).rejects.toThrow();
+		const check = createSyncHealthChecks(engine, { graceMs: 0 }).find(
+			(entry) => entry.name === 'sync_crdt'
+		);
+		const result = await check?.check();
+		expect(result?.status).toBe('fail');
+		expect(result?.observed?.failing).toEqual(['doc.state']);
+		expect(String(result?.message)).toContain('data Sync can');
+		clearSyncHealthLog();
+	});
+});

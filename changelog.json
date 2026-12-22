@@ -6,6 +6,19 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "The sync_crdt check now hears about merges: the engine records each registerCrdt field's merge-on-write as table.field, so a stored collaborative document that won't decode fails the check (as 'invalid' when the backend's error says nothing clearer) instead of the check passing on silence",
+					"symbols": [
+						"createSyncEngine"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "4.4.1"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "A failing cluster-bus publish, a peer change that can't be applied, and a change from a Postgres NOTIFY or MySQL binlog source that can't be applied no longer escape as unhandled rejections (which can end the process); they are recorded",
 					"symbols": [
 						"createSyncEngine",
