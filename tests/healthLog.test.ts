@@ -193,3 +193,47 @@ describe('write-behind cache', () => {
 		expect(persisted).toEqual([1]);
 	});
 });
+
+describe('watchSyncStore', () => {
+	test('records the store, its reader and its writer under one name, once', async () => {
+		const { watchSyncStore, clearSyncHealthLog, syncHealthEvents } =
+			await import('../src/healthLog');
+		clearSyncHealthLog();
+		const rows = new Map<string, { id: string }>();
+		const store = {
+			getById: (id: string) => rows.get(id),
+			limit: 5,
+			reader: { all: () => [...rows.values()] },
+			writer: {
+				insert: async (row: { id: string }) => {
+					if (row.id === 'full')
+						throw Object.assign(new Error('disk full'), {
+							code: '53100'
+						});
+					rows.set(row.id, row);
+					return row;
+				}
+			}
+		};
+		const watched = watchSyncStore(
+			'store',
+			'comments',
+			watchSyncStore('store', 'comments', store)
+		);
+		await watched.writer.insert({ id: 'a' });
+		await expect(watched.writer.insert({ id: 'full' })).rejects.toThrow();
+		expect(watched.reader.all()).toHaveLength(1);
+		expect(watched.getById('a')).toEqual({ id: 'a' });
+		expect(watched.limit).toBe(5);
+		const seen = syncHealthEvents('store').map(
+			(event) => `${event.key}:${event.ok ? 'ok' : event.kind}`
+		);
+		expect(seen).toEqual([
+			'comments.writer.insert:ok',
+			'comments.writer.insert:full',
+			'comments.reader.all:ok',
+			'comments.getById:ok'
+		]);
+		clearSyncHealthLog();
+	});
+});

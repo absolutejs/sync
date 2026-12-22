@@ -450,6 +450,40 @@ export const watchSyncCalls = <Target extends object>(
 	});
 };
 
+/**
+ * Record a store the way Sync packs hand one over: its own methods, and the
+ * `reader` and `writer` it gives the engine, all in one series under one name
+ * ("comments.getById", "comments.reader.all", "comments.writer.insert").
+ * Other properties pass through untouched; wrapping twice records once.
+ */
+export const watchSyncStore = <Store extends object>(
+	series: SyncHealthSeries,
+	name: string,
+	store: Store,
+	options: Omit<SyncWatchOptions, 'prefix'> = {}
+): Store => {
+	const watched = watchSyncCalls(series, store, {
+		...options,
+		prefix: `${name}.`
+	});
+	const parts: Record<string, unknown> = {};
+	for (const part of ['reader', 'writer'] as const) {
+		const value: unknown = Reflect.get(store, part);
+		if (value instanceof Object && typeof value !== 'function')
+			parts[part] = watchSyncCalls(series, value, {
+				...options,
+				prefix: `${name}.${part}.`
+			});
+	}
+	if (Object.keys(parts).length === 0) return watched;
+	/* Inherits every other property from the watched store, so methods still
+	 * record; only the reader and writer are replaced. */
+	const recorded: Store = Object.create(watched);
+	for (const [part, value] of Object.entries(parts))
+		Object.defineProperty(recorded, part, { enumerable: true, value });
+	return recorded;
+};
+
 /** Run one call to a dependency and record it: a thrown error by its kind,
  *  a value `accept` refuses as "invalid", anything else as a success. */
 export const recordSyncCall = async <Result>(
