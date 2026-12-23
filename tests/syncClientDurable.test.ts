@@ -76,7 +76,7 @@ describe('createSyncClient durable profile', () => {
 			})
 		);
 		const uninstall = installSyncClientRuntimeTransport({
-			durable: { namespace: 'principal-a', store },
+			durable: { synthetic: true, namespace: 'principal-a', store },
 			socketTicket: async () => 'ticket'
 		});
 		try {
@@ -137,6 +137,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => 'installation-a'
@@ -168,6 +169,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `id-${++sequence}`
@@ -256,6 +258,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `id-${++sequence}`
@@ -281,6 +284,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `unexpected-${++sequence}`
@@ -307,6 +311,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `id-${++sequence}`
@@ -365,6 +370,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => 'installation-a'
@@ -437,7 +443,7 @@ describe('createSyncClient durable profile', () => {
 			url: 'ws://test/sync/ws',
 			webSocketImpl: Impl,
 			reconnectMs: 0,
-			durable: { store, namespace: 'account-a' }
+			durable: { synthetic: true, store, namespace: 'account-a' }
 		});
 		const orders = client.collection<Order>({ collection: 'orders' });
 		await waitForSocket();
@@ -456,6 +462,7 @@ describe('createSyncClient durable profile', () => {
 			reconnectMs: 0,
 			onError: (error) => errors.push(error),
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `id-${++sequence}`
@@ -497,6 +504,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `id-${++sequence}`
@@ -597,6 +605,7 @@ describe('createSyncClient durable profile', () => {
 		});
 		const client = createSyncClient({
 			durable: {
+				synthetic: true,
 				createId: () => 'intent-a',
 				namespace: 'account-a',
 				store
@@ -674,7 +683,7 @@ describe('createSyncClient durable profile', () => {
 			}
 		});
 		const client = createSyncClient({
-			durable: { namespace: 'account-a', store },
+			durable: { synthetic: true, namespace: 'account-a', store },
 			reconnectMs: 0,
 			url: 'ws://test/sync/ws',
 			webSocketImpl: Impl
@@ -710,6 +719,7 @@ describe('createSyncClient durable profile', () => {
 		let sequence = 0;
 		const client = createSyncClient({
 			durable: {
+				synthetic: true,
 				createId: () => `id-${++sequence}`,
 				namespace: 'account-a',
 				store
@@ -775,6 +785,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `id-${++sequence}`,
@@ -838,6 +849,7 @@ describe('createSyncClient durable profile', () => {
 			webSocketImpl: Impl,
 			reconnectMs: 0,
 			durable: {
+				synthetic: true,
 				store,
 				namespace: 'account-a',
 				createId: () => `id-${++sequence}`
@@ -896,7 +908,7 @@ describe('createSyncClient durable profile', () => {
 			url: 'ws://test/sync/ws',
 			webSocketImpl: Impl,
 			reconnectMs: 0,
-			durable: { store, namespace: 'account-a' }
+			durable: { synthetic: true, store, namespace: 'account-a' }
 		});
 		await waitForSocket();
 		await waitFor(

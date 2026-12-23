@@ -1134,3 +1134,28 @@ This release deliberately changes behavior within 4.x. Use plain JSON query para
 Each subscription runs privately by default. Provide live `authorize(params, ctx)` for restricted queries. An omitted authorization rule means the query is public. To bind a subscription to a permission revision, supply `accessScope(params, ctx)` returning a trusted `{scope, permissionRevision}` with nonempty strings. Add `share: true` only when those fields and the exact parameters determine all reads and results, including tenant, workspace, user, filters and row rules. Never copy this assertion from a client. Shared ranges use table invalidation. Cache hits require the current engine version.
 
 Call `engine.invalidateReactivePermissions(collection)` on permission changes on every serving instance. Omit the name to end all reactive subscriptions. This also invalidates in-flight setup and shared cache entries. Checks run at setup, on affected updates and while idle every 30 seconds by default. Configure `reactiveRecheckMs` from 10 through 60000 ms. Each authorization check times out after the shorter of five seconds and that interval. A denial, changed binding, failed check or failed rerun clears and ends the subscription. Direct clients receive removals and can use `onReactiveEnd`. Socket clients get an empty snapshot and an error. Clear any external caches and subscribe afresh after verification. Use scoped readers and publish all committed changes to the engine.
+
+### Offline and mobile cutover for 4.7.0
+
+This is an intentional breaking change in 4.x. Upgrade the server first on a separate managed endpoint. Keep older clients pinned until their call sites and background workers are migrated. The current AbsoluteJS mobile generators use the earlier namespace-only contract.
+
+1. Stop all former app versions, service workers and native senders. Disable old delivery routes. Back up the local database under host protection. Inventory **every** former namespace using the previous schema and policy so no pending record is hidden by a migration or retention rule.
+2. Open each old store with protection enabled. Call `quarantineSyncNamespace({store, namespace, review:{operator, reason, evidence, stopped:true}})` offline. It clears snapshots, seals pending writes as held dead letters and marks the namespace closed. Verify the inventory before removing backups. Never mount historical data under a fresh identity.
+3. Derive `syncSessionKey(identity)` independently from current authenticated state for both `createSyncEngine({sessionKey, durableMutations:{scope:sessionKey,run}})` callbacks. Reject expired or revoked server sessions. Use an atomic durable receipt runner and protect reads with live collection rules. Managed HTTP uses protocol 2. Managed socket frames require a session binding. Serve only over authenticated HTTPS and WSS. A session key identifies a scope and grants no authority by itself.
+4. Mint a unique session ID and namespace per login and permission revision. Use non-secret opaque tenant, actor, account, permissionRevision and sessionId strings. These identifiers appear in metadata and transport frames. Use protected IndexedDB or SQLite, with a prepared host codec and transaction-level protectedPersistence confirmation for custom backends. Memory stores and legacy cache or storage callbacks are restricted to synthetic fixtures.
+5. Use a short host-approved offline lease. The hard ceiling is 24 hours from opening. Check the original expiry against trusted evidence, including after clock changes. The verify callback validates the read lease and checks live permission for connect, enqueue, dispatch and commit. Return true only for the exact operation. Supply a cryptographically random createId on platforms without crypto.randomUUID.
+
+```ts
+const session = await openSyncSession({
+  store, namespace, identity, signal, readUntil, verify,
+  retry: 'durable-receipts'
+})
+const durable = { session, store: session.store, namespace }
+const client = createSyncClient({url, durable, socketTicket})
+// Background workers open the same verified session independently.
+await runHeadlessSync({...durable, endpoint, headers})
+```
+
+Use the default review mode unless the server atomically deduplicates identical operations and keeps receipts for the full retry lifetime. A 60-second claim coordinates workers. A lost reply permits only an exact retry under durable receipt policy. Without that guarantee an expired claim is held for review. Do not perform independent external side effects inside a retried database transaction. Use an outbox for those effects. Standalone clients reject uncertain sends. Cache keys must identify exactly one collection and parameter set.
+
+Call `await session.logout()` before switching accounts. It closes same-runtime views and fences transactions durably. Propagate revocation through the host AbortSignal in every runtime and invalidate server credentials immediately. A suspended offline device cannot observe a remote logout until signaled or its lease expires. Session close stops local activity without erasing the namespace. Low-level deleteNamespace destroys data and is unsuitable for logout. Retain quarantined records for independent lookup. Use `reviewSyncOperation` with a privileged verify callback, operator, reason and evidence, confirming the prior result or verifying no effect and stopped workers. Never replay a held ID. Only after verified no effect may the host approve a new operation with a fresh ID. Keep confirmation and reissue authorization in the host audit log.

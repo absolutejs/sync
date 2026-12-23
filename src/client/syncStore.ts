@@ -61,6 +61,7 @@ export type SyncStoreOptions<Row, M extends MutationMap> = {
 	 */
 	reconcileGraceMs?: number;
 	/** Persist the pending-mutation queue across reloads (offline). */
+	synthetic?: true;
 	storage?: MutationStorage;
 	onError?: (error: unknown) => void;
 	/**
@@ -119,6 +120,8 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 	const reconcileGraceMs = options.reconcileGraceMs ?? 3000;
 	const mutations = options.mutations ?? ({} as M);
 	const serializer: FrameSerializer = options.serializer ?? jsonSerializer;
+	if (options.synthetic !== true && options.storage)
+		throw Error('Use a managed Sync client for persistence');
 	const Impl = options.webSocketImpl ?? globalThis.WebSocket;
 	if (!Impl) {
 		throw new Error(
@@ -275,6 +278,7 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 			const result = await (run as (args: unknown) => Promise<unknown>)(
 				mutation.args
 			);
+			if (closed) return;
 			mutation.inFlight = false;
 			mutation.settled = true;
 			mutation.resolve(result);
@@ -288,8 +292,9 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 				}, reconcileGraceMs);
 			}
 		} catch (error) {
+			if (closed) return;
 			mutation.inFlight = false;
-			if (connected) {
+			if (connected || options.synthetic !== true) {
 				// Server is reachable → a real rejection: roll back.
 				dropPending(mutation);
 				recompute();
@@ -310,6 +315,7 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 		const ws = new Impl(options.url);
 		socket = ws;
 		ws.onopen = () => {
+			if (closed || socket !== ws) return;
 			connected = true;
 			ws.send(
 				serializer.encodeClient({
@@ -332,6 +338,7 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 			}
 		};
 		ws.onmessage = (event) => {
+			if (closed || socket !== ws) return;
 			try {
 				const decoded = serializer.decode(event.data);
 				if (decoded !== null && typeof decoded === 'object') {
@@ -347,6 +354,7 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 			}
 		};
 		ws.onclose = () => {
+			if (closed || socket !== ws) return;
 			connected = false;
 			if (closed || reconnectMs <= 0) {
 				return;
@@ -365,6 +373,7 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 		}
 		try {
 			const rows = await options.hydrate();
+			if (closed) return;
 			// Don't clobber a WS snapshot that already arrived.
 			if (state.status !== 'ready') {
 				confirmed.clear();
@@ -383,6 +392,7 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 			return;
 		}
 		const records = await options.storage.load();
+		if (closed) return;
 		for (const record of records as PendingMutationRecord[]) {
 			if (pending.some((m) => m.id === record.mutationId)) {
 				continue;
@@ -431,6 +441,7 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 		},
 		mutate: ((name, args, mutateOptions) =>
 			new Promise((resolve, reject) => {
+				if (closed) throw Error('Closed Sync handle');
 				const mutation: Pending<Row> = {
 					id: (mutationSeq += 1),
 					name: name as string,
@@ -445,13 +456,15 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 				pending.push(mutation);
 				persist();
 				recompute();
-				void runMutation(mutation);
+				if (connected || options.synthetic === true)
+					void runMutation(mutation);
 			})) as SyncStore<Row, M>['mutate'],
 		refetch: async () => {
 			if (options.hydrate === undefined) {
 				return;
 			}
 			const rows = await options.hydrate();
+			if (closed) return;
 			confirmed.clear();
 			for (const row of rows) {
 				confirmed.set(key(row), row);
@@ -485,7 +498,8 @@ export const syncStore = <Row, M extends MutationMap = MutationMap>(
 				mutation.reject(new Error('sync store closed'));
 			}
 			persist();
-			setState({ status: 'closed' });
+			confirmed.clear();
+			setState({ data: [], status: 'closed' });
 			listeners.clear();
 		}
 	};

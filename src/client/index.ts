@@ -42,6 +42,13 @@ export type {
 	PresenceMember
 } from './presence';
 
+export {
+	openSyncSession,
+	quarantineSyncNamespace,
+	reviewSyncOperation,
+	syncSessionKey
+} from './session';
+export type { SyncIdentity, SyncSession, SyncSessionOptions } from './session';
 export { createSyncClient } from './syncClient';
 export { runHeadlessSync } from './headlessSync';
 export type {

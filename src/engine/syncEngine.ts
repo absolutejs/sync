@@ -230,6 +230,8 @@ export type Subscription<T> = {
 };
 
 export type SyncEngine = {
+	managedSessions: boolean;
+	verifySession: (ctx: unknown, key?: string) => Promise<void>;
 	/** Register a collection definition (see {@link defineCollection}). */
 	register: <T, P = void, Ctx = CollectionContext>(
 		collection: CollectionDefinition<T, P, Ctx>
@@ -915,6 +917,8 @@ export type ReplayResult = {
 };
 
 export type SyncEngineOptions = {
+	/** Derive the current binding independently from authenticated context. */
+	sessionKey?: (ctx: unknown) => string | Promise<string>;
 	/**
 	 * Stable identifier for this engine instance. Defaults to a per-process
 	 * random UUID. Pass a stable value (e.g. `${hostname}:${shardId}`) when
@@ -3054,6 +3058,18 @@ export const createSyncEngine = (
 		throw lastError;
 	};
 	const engine: SyncEngine = {
+		managedSessions: !!options.sessionKey,
+		verifySession: async (ctx, key) => {
+			if (key === undefined && !options.sessionKey) return;
+			if (
+				typeof key !== 'string' ||
+				!key.length ||
+				key.length > 490 ||
+				!options.sessionKey ||
+				(await options.sessionKey(ctx)) !== key
+			)
+				throw new UnauthorizedError('Sync session');
+		},
 		register: (collection) => {
 			registry.set(collection.name, collection);
 			for (const table of collection.tables ?? [collection.name]) {
@@ -3651,7 +3667,6 @@ export const createSyncEngine = (
 				// is saturated; throw `MutationQueueOverflowError` if the
 				// queue is also capped and full. Authorization fails before
 				// the gate so a denied call never burns a slot.
-				await acquireMutationSlot();
 
 				// Pick the handler shape: in-process function or sandboxed string
 				// source (runs inside @absolutejs/isolated-jsc). Sandbox runner is
@@ -3675,6 +3690,17 @@ export const createSyncEngine = (
 				// changes into a fresh buffer per attempt — so a transaction that retries
 				// or rolls back never double-emits or leaks a half-applied batch.
 				const runHandler = async (tx: unknown) => {
+					if (executionOptions?.sessionKey !== undefined) {
+						if (
+							mutation.authorize &&
+							(await mutation.authorize(args, ctx)) !== true
+						)
+							throw new UnauthorizedError('Sync operation');
+						await engine.verifySession(
+							ctx,
+							executionOptions.sessionKey
+						);
+					}
 					const { actions, buffered } = makeActions(tx, ctx, true);
 					const result = await invokeHandler(args, ctx, actions);
 					return { buffered, result };
@@ -3692,6 +3718,12 @@ export const createSyncEngine = (
 				const maxElapsedMs = retry?.maxElapsedMs ?? 30_000;
 				const startedAt = Date.now();
 				const operationId = executionOptions?.operationId;
+				const binding = executionOptions?.sessionKey;
+				if (binding !== undefined) {
+					await engine.verifySession(ctx, binding);
+					if (!operationId)
+						throw new UnauthorizedError('Sync operation');
+				}
 				const durableMutations = options.durableMutations;
 				if (
 					operationId !== undefined &&
@@ -3705,6 +3737,8 @@ export const createSyncEngine = (
 					operationId !== undefined && durableMutations !== undefined
 						? await durableMutations.scope(ctx)
 						: undefined;
+				if (binding !== undefined && durableScope !== binding)
+					throw new UnauthorizedError('Sync receipt scope');
 				if (durableScope !== undefined && durableScope.length === 0) {
 					throw new Error('Durable mutation scope must not be empty');
 				}
@@ -3714,6 +3748,7 @@ export const createSyncEngine = (
 				// buffered changes from a failed attempt. Transactions reopen too:
 				// runInTransaction wraps each individual attempt.
 				let lastError: unknown;
+				await acquireMutationSlot();
 				let attemptsMade = 0;
 				try {
 					for (let attempt = 1; attempt <= maxAttempts; attempt++) {

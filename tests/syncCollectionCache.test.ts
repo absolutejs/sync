@@ -65,6 +65,7 @@ describe('createSyncCollection local-first cache', () => {
 			version: 5
 		});
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,
@@ -84,6 +85,7 @@ describe('createSyncCollection local-first cache', () => {
 			version: 5
 		});
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,
@@ -105,6 +107,7 @@ describe('createSyncCollection local-first cache', () => {
 			version: 5
 		});
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,
@@ -138,6 +141,7 @@ describe('createSyncCollection local-first cache', () => {
 			version: 5
 		});
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,
@@ -163,6 +167,7 @@ describe('createSyncCollection local-first cache', () => {
 	test('persists confirmed rows on snapshot and on each diff', async () => {
 		const { cache, saved } = memoryCache();
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,
@@ -210,6 +215,7 @@ describe('createSyncCollection local-first cache', () => {
 			save: () => {}
 		};
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,

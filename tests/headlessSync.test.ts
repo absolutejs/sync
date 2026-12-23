@@ -135,6 +135,7 @@ describe('headless HTTP sync', () => {
 			});
 		});
 		const result = await runHeadlessSync({
+			synthetic: true,
 			endpoint: 'https://api.example/sync/background',
 			store,
 			namespace: 'principal',
@@ -210,6 +211,7 @@ describe('headless HTTP sync', () => {
 			});
 		});
 		const result = await runHeadlessSync({
+			synthetic: true,
 			endpoint: '/__absolute/sync/background',
 			fetch: async (_url, init) => {
 				expect(init.redirect).toBe('error');
@@ -267,6 +269,7 @@ describe('headless HTTP sync', () => {
 			})
 		);
 		const result = await runHeadlessSync({
+			synthetic: true,
 			endpoint: 'https://api.example/sync/background',
 			store,
 			namespace: 'principal',
@@ -316,6 +319,7 @@ describe('headless HTTP sync', () => {
 				});
 		});
 		const result = await runHeadlessSync({
+			synthetic: true,
 			endpoint: 'https://api.example/sync/background',
 			fetch: async (_url, init) => {
 				const request = JSON.parse(init.body);

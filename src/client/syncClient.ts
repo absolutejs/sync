@@ -1,3 +1,9 @@
+import {
+	claimSyncOperation,
+	holdSyncOperation,
+	requireSession,
+	type SyncSession
+} from './session';
 import type { ServerFrame } from '../engine/connection';
 import type { RowKey } from '../engine/types';
 import type {
@@ -74,6 +80,8 @@ export type SyncClientOptions = {
 };
 
 export type DurableSyncClientOptions = {
+	session?: SyncSession;
+	synthetic?: true;
 	store: SyncLocalStore;
 	/** Stable authenticated principal/tenant partition. Never reuse across users. */
 	namespace: string;
@@ -154,6 +162,8 @@ export type SyncClient = {
 };
 
 type PendingMutation = {
+	sent?: boolean;
+	claimed?: LocalMutationRecord;
 	mutationId: number;
 	operationId?: string;
 	ownerKey: string;
@@ -277,7 +287,15 @@ const ticketAuthenticatedSocketUrl = (url: string) => {
 export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 	const runtime = getSyncClientRuntimeTransport();
 	const socketTicket = options.socketTicket ?? runtime?.socketTicket;
-	const durable = options.durable ?? runtime?.durable;
+	const config = options.durable ?? runtime?.durable;
+	const durable = config ? { ...config } : undefined;
+	const session = durable ? requireSession(durable) : undefined;
+	const wire = (frame: Parameters<FrameSerializer['encodeClient']>[0]) =>
+		serializer.encodeClient(
+			session
+				? ({ type: 'managed', sessionKey: session.key, frame } as never)
+				: frame
+		);
 	const reconnectMs = options.reconnectMs ?? 500;
 	const maxReconnectMs = options.maxReconnectMs ?? 10_000;
 	const maxAttempts = durable?.maxAttempts ?? 5;
@@ -812,6 +830,17 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 	};
 
 	const sendSubscribe = (entry: Entry) => {
+		if (!session) return emitSubscribe(entry);
+		const ws = socket;
+		void session
+			.check('connect')
+			.then(() => {
+				if (socket === ws && connected && !entry.closed && !closed)
+					emitSubscribe(entry);
+			})
+			.catch(() => close());
+	};
+	const emitSubscribe = (entry: Entry) => {
 		// 1.18.0: prefer the opaque cursor (cross-instance resume) when
 		// the server has surfaced one; fall back to the numeric appliedVersion
 		// for pre-1.17 servers or before any cursor has arrived.
@@ -819,7 +848,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			entry.cursor ??
 			(entry.appliedVersion > 0 ? entry.appliedVersion : undefined);
 		wsSend(
-			serializer.encodeClient({
+			wire({
 				type: 'subscribe',
 				id: entry.id,
 				collection: entry.collection,
@@ -846,6 +875,107 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			mutation.nextAttemptAt = undefined;
 		}
 		if (!connected) return;
+		if (session && durable && mutation.operationId) {
+			if (mutation.sending || closed) return;
+			mutation.sending = true;
+			const ws = socket;
+			void (async () => {
+				const operationId = mutation.operationId!;
+				const row = await durable.store.transaction(
+					durable.namespace,
+					'readonly',
+					(tx) => tx.getMutation(operationId)
+				);
+				if (
+					!row ||
+					row.name !== mutation.name ||
+					JSON.stringify(row.args) !== JSON.stringify(mutation.args)
+				)
+					throw Error('Sync mutation missing or changed');
+				if (row.attempts >= maxAttempts) {
+					if (row.claim && row.claim.until <= Date.now())
+						await durable.store.transaction(
+							durable.namespace,
+							'readwrite',
+							(tx) => holdSyncOperation(tx, row)
+						);
+					throw Error('Sync attempt limit');
+				}
+				await session.check('dispatch', row);
+				if (
+					closed ||
+					!connected ||
+					socket !== ws ||
+					!pending.includes(mutation)
+				)
+					return;
+				const claimed = await durable.store.transaction(
+					durable.namespace,
+					'readwrite',
+					(tx) => claimSyncOperation(tx, session, row)
+				);
+				if (!claimed) {
+					if (
+						row.claim &&
+						row.claim.retry &&
+						session.retry &&
+						row.claim.until > Date.now() &&
+						!row.held
+					) {
+						mutation.nextAttemptAt = row.claim.until;
+						sendMutate(mutation);
+						return;
+					}
+					throw Error('Sync mutation unavailable or requires review');
+				}
+				mutation.claimed = claimed;
+				mutation.attempts = claimed.attempts;
+				await session.check('dispatch', claimed);
+				const current = await durable.store.transaction(
+					durable.namespace,
+					'readonly',
+					(tx) => tx.getMutation(operationId)
+				);
+				if (
+					!current ||
+					current.claim?.id !== claimed.claim!.id ||
+					current.held ||
+					current.claim!.until <= Date.now()
+				)
+					throw Error('Stale Sync claim');
+				if (
+					!closed &&
+					connected &&
+					socket === ws &&
+					pending.includes(mutation) &&
+					session.valid()
+				) {
+					ws?.send(
+						wire({
+							type: 'mutate',
+							mutationId: mutation.mutationId,
+							operationId,
+							name: claimed.name,
+							args: claimed.args
+						}) as string
+					);
+				}
+			})()
+				.catch((error) => {
+					finishPending(mutation.mutationId, undefined, error);
+				})
+				.finally(() => {
+					mutation.sending = false;
+					if (
+						!closed &&
+						connected &&
+						socket !== ws &&
+						pending.includes(mutation)
+					)
+						sendMutate(mutation);
+				});
+			return;
+		}
 		const payload = serializer.encodeClient({
 			type: 'mutate',
 			mutationId: mutation.mutationId,
@@ -854,6 +984,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			args: mutation.args
 		});
 		if (durable === undefined || mutation.operationId === undefined) {
+			mutation.sent = true;
 			wsSend(payload);
 			return;
 		}
@@ -892,6 +1023,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 	};
 
 	const initializeDurable = async () => {
+		if (session) await session.check('read');
 		if (durable === undefined) return;
 		installationId = await ensureSyncInstallationId(
 			durable.store,
@@ -903,7 +1035,25 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			'readonly',
 			(tx) => tx.listMutations()
 		);
+		if (closed) return;
 		for (const record of records) {
+			if (
+				session &&
+				record.claim &&
+				record.claim.until <= Date.now() &&
+				!record.held &&
+				(!session.retry || !record.claim.retry)
+			) {
+				await durable.store.transaction(
+					durable.namespace,
+					'readwrite',
+					(tx) => holdSyncOperation(tx, record)
+				);
+				record.held = true;
+				record.state = 'dead-letter';
+			}
+			if (session && record.claim && !record.claim.retry && !record.held)
+				continue;
 			if (record.state === 'dead-letter') {
 				deadLetters.set(record.operationId, record);
 				continue;
@@ -947,6 +1097,14 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			'readonly',
 			(tx) => tx.getCollection(entry.localKey)
 		);
+		if (closed || entry.closed) return;
+		if (
+			session &&
+			record &&
+			(record.collection !== entry.collection ||
+				JSON.stringify(record.params) !== JSON.stringify(entry.params))
+		)
+			throw Error('Sync collection binding mismatch');
 		if (entry.closed || record === undefined) {
 			if (!entry.closed) recompute(entry);
 			return;
@@ -960,7 +1118,27 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 		recompute(entry);
 	};
 
+	let opening = false;
 	const connect = () => {
+		if (!session) return openSocket();
+		if (opening || closed) return;
+		opening = true;
+		void session
+			.check('connect')
+			.then(() =>
+				session.store.transaction(
+					session.namespace,
+					'readonly',
+					async () => {}
+				)
+			)
+			.then(() => {
+				opening = false;
+				openSocket();
+			})
+			.catch(() => close());
+	};
+	const openSocket = () => {
 		if (closed) {
 			return;
 		}
@@ -1010,16 +1188,115 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			void Promise.all(
 				[...entries.values()].map((entry) => entry.hydrated)
 			)
+				.then(() => session?.check('connect'))
 				.then(sendInitialFrames)
 				.catch((error) => {
 					reportStorageError(error);
 					ws.close();
 				});
 		};
+		let incoming = Promise.resolve();
 		ws.onmessage = (event) => {
+			if (closed || ws !== socket) return;
 			try {
 				const decoded = serializer.decode(event.data);
 				if (decoded !== null && typeof decoded === 'object') {
+					if (session) {
+						if (
+							Reflect.get(decoded, 'sessionKey') !== session.key
+						) {
+							close();
+							return;
+						}
+						incoming = incoming
+							.then(async () => {
+								if (closed || ws !== socket) return;
+								await session.check('commit');
+								await session.store.transaction(
+									session.namespace,
+									'readonly',
+									async () => {}
+								);
+								if (closed || ws !== socket) return;
+								const frame = decoded as ServerFrame;
+								if (
+									frame.type === 'ack' ||
+									frame.type === 'reject'
+								) {
+									const m = mutationOwner.get(
+											frame.mutationId
+										),
+										row = m?.claimed;
+									if (
+										!m ||
+										!row ||
+										frame.operationId !== row.operationId
+									)
+										return;
+									await session.store.transaction(
+										session.namespace,
+										'readwrite',
+										async (tx) => {
+											const current =
+												await tx.getMutation(
+													row.operationId
+												);
+											if (
+												!current ||
+												current.held ||
+												current.claim?.id !==
+													row.claim?.id
+											)
+												throw Error(
+													'Sync claim changed'
+												);
+											if (frame.type === 'ack')
+												await tx.deleteMutation(
+													row.operationId
+												);
+											else
+												await holdSyncOperation(
+													tx,
+													row
+												);
+										}
+									);
+									finishPending(
+										frame.mutationId,
+										frame.type === 'ack'
+											? frame.result
+											: undefined,
+										frame.type === 'reject'
+											? Error(
+													'Sync mutation requires review'
+												)
+											: undefined
+									);
+									return;
+								}
+								if (frame.type === 'error' && frame.id) {
+									const entry = entries.get(frame.id);
+									if (entry) {
+										entry.confirmed.clear();
+										entry.appliedVersion = 0;
+										entry.cursor = undefined;
+										persistEntries([entry]);
+										entry.state = {
+											data: [],
+											status: 'closed',
+											error: 'Sync subscription ended'
+										};
+										notify(entry);
+										entry.closed = true;
+										entries.delete(frame.id);
+									}
+									return;
+								}
+								applyFrame(frame);
+							})
+							.catch(() => close());
+						return;
+					}
 					applyFrame(decoded as ServerFrame);
 					if (
 						hasReconnectHealthyFrameType(decoded, serverFrameTypes)
@@ -1032,11 +1309,19 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			}
 		};
 		ws.onclose = () => {
-			if (socket === ws) socket = undefined;
+			if (socket !== ws || closed) return;
+			socket = undefined;
 			connected = false;
 			if (closed) {
 				return;
 			}
+			for (const m of [...pending])
+				if (m.sent && !m.operationId)
+					finishPending(
+						m.mutationId,
+						undefined,
+						Error('Sync outcome unknown')
+					);
 			updateStatus({ connection: 'offline' });
 			if (immediateReconnect) {
 				immediateReconnect = false;
@@ -1130,11 +1415,28 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 	const collection = <T>(
 		handleOptions: SyncCollectionHandleOptions<T>
 	): SyncCollectionHandle<T> => {
+		if (closed) throw Error('Sync client closed');
+		if (session)
+			handleOptions = {
+				...handleOptions,
+				params: structuredClone(handleOptions.params)
+			};
 		const entryId = `c${nextEntryId}`;
 		nextEntryId += 1;
 		const localKey =
 			handleOptions.localKey ??
 			defaultLocalKey(handleOptions.collection, handleOptions.params);
+		if (
+			session &&
+			[...entries.values()].some(
+				(e) =>
+					e.localKey === localKey &&
+					(e.collection !== handleOptions.collection ||
+						JSON.stringify(e.params) !==
+							JSON.stringify(handleOptions.params))
+			)
+		)
+			throw Error('Conflicting Sync descriptor');
 		if (localKey.length === 0) {
 			throw new Error('Sync collection localKey must not be empty');
 		}
@@ -1157,17 +1459,27 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 		};
 		entries.set(entryId, entry);
 		entry.hydrated = hydrateEntry(entry);
+		void entry.hydrated.catch(() => {
+			if (session) close();
+		});
 		if (connected)
 			void entry.hydrated
 				.then(() => sendSubscribe(entry))
 				.catch(reportStorageError);
 
 		return {
-			get: () => entry.state as SyncCollectionState<T>,
+			get: () => {
+				if (session && !session.valid()) close();
+				return entry.state as SyncCollectionState<T>;
+			},
 			subscribe: (listener) => {
 				const typed = listener as (
 					state: SyncCollectionState<unknown>
 				) => void;
+				if (closed || entry.closed || (session && !session.valid())) {
+					listener({ data: [], status: 'closed', error: undefined });
+					return () => {};
+				}
 				entry.listeners.add(typed);
 				listener(entry.state as SyncCollectionState<T>);
 				return () => {
@@ -1176,6 +1488,16 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 			},
 			mutate: <R = unknown>(mutateOptions: MutateOptions<T>) =>
 				new Promise<R>((resolve, reject) => {
+					if (closed || entry.closed)
+						throw Error('Closed Sync handle');
+					if (session)
+						mutateOptions = {
+							...mutateOptions,
+							args: structuredClone(mutateOptions.args),
+							optimisticOperations: structuredClone(
+								mutateOptions.optimisticOperations
+							)
+						};
 					const addPending = (
 						operationId: string | undefined,
 						optimisticOperations: LocalOptimisticOperation[],
@@ -1183,6 +1505,8 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 						createdAt = Date.now(),
 						conflictPolicy?: SyncLocalConflictPolicy
 					) => {
+						if (closed || entry.closed)
+							throw Error('Closed Sync handle');
 						mutationSeq += 1;
 						const mutation: PendingMutation = {
 							mutationId: mutationSeq,
@@ -1230,9 +1554,21 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 						await durableReady;
 						const operationId = createSyncOperationId(
 							installationId!,
-							durable.createId
+							session?.id ?? durable.createId
 						);
 						const createdAt = Date.now();
+						if (session)
+							await session.check('enqueue', {
+								operationId,
+								name: mutateOptions.name,
+								args: mutateOptions.args,
+								attempts: 0,
+								createdAt,
+								optimistic: [],
+								inverse: []
+							});
+						if (closed || entry.closed)
+							throw Error('Closed Sync handle');
 						const stored = await queueLocalWrite(() =>
 							durable.store.transaction(
 								durable.namespace,
@@ -1256,7 +1592,19 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 											? { conflictPolicy }
 											: {})
 									};
+									if (
+										session &&
+										(await tx.getMutation(operationId))
+									)
+										throw Error('Duplicate Sync operation');
 									await tx.putMutation(record);
+									if (
+										session &&
+										!(await tx.getMutation(operationId))
+									)
+										throw Error(
+											'Sync persistence unavailable'
+										);
 									return record;
 								}
 							)
@@ -1274,7 +1622,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 				if (entry.closed) {
 					return;
 				}
-				entry.closed = true;
+				clearEntry(entry);
 				entries.delete(entryId);
 				if (connected) {
 					wsSend(
@@ -1297,6 +1645,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 	};
 
 	const retryDeadLetter = async (operationId: string): Promise<void> => {
+		if (session) throw Error('Use reviewed recovery');
 		if (durable === undefined) {
 			throw new Error('Dead-letter retry requires a durable Sync client');
 		}
@@ -1354,6 +1703,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 		operationId: string,
 		args: unknown
 	): Promise<string> => {
+		if (session) throw Error('Use reviewed recovery');
 		if (durable === undefined)
 			throw new Error(
 				'Dead-letter rebase requires a durable Sync client'
@@ -1420,6 +1770,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 	};
 
 	const discardDeadLetter = async (operationId: string): Promise<void> => {
+		if (session) throw Error('Use reviewed recovery');
 		if (durable === undefined) {
 			throw new Error(
 				'Dead-letter discard requires a durable Sync client'
@@ -1487,13 +1838,31 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 
 	let removeRuntimeClient: (() => void) | undefined;
 	let removeInspectionClient: (() => void) | undefined;
+	const clearEntry = (e: Entry) => {
+		e.closed = true;
+		e.confirmed.clear();
+		e.state = { data: [], status: 'closed', error: undefined };
+		for (const listener of e.listeners) {
+			try {
+				listener(e.state);
+			} catch {}
+		}
+		e.listeners.clear();
+	};
 	const close = () => {
 		if (closed) return;
 		closed = true;
+		connected = false;
+		session?.signal.removeEventListener('abort', close);
+		for (const entry of entries.values()) clearEntry(entry);
+		for (const m of pending) m.reject?.(Error('Sync client closed'));
+		deadLetters.clear();
 		if (reconnectTimer !== undefined) {
 			clearTimeout(reconnectTimer);
 		}
-		socket?.close();
+		try {
+			socket?.close();
+		} catch {}
 		for (const timer of retryTimers.values()) clearTimeout(timer);
 		retryTimers.clear();
 		entries.clear();
@@ -1536,6 +1905,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 		connect();
 	};
 
+	session?.signal.addEventListener('abort', close, { once: true });
 	const client: SyncClient = {
 		close,
 		collection,

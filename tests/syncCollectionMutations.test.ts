@@ -171,7 +171,7 @@ describe('createSyncCollection mutations', () => {
 		store.close();
 	});
 
-	test('replays pending mutations on reconnect', async () => {
+	test('does not repeat started mutations on reconnect', async () => {
 		const store = make(5);
 		const first = lastSocket();
 		first.open();
@@ -188,7 +188,7 @@ describe('createSyncCollection mutations', () => {
 		second.open();
 
 		const types = second.sentFrames().map((frame) => frame.type);
-		expect(types).toEqual(['subscribe', 'mutate']); // re-subscribe + replay
+		expect(types).toEqual(['subscribe']);
 		store.close();
 	});
 

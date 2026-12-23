@@ -103,8 +103,18 @@ export const headlessSyncRoute = <Ctx>(
 		// Authenticate before inspecting attacker-controlled Sync payloads. The
 		// auto-mounted route also requires a syntactically valid Bearer header.
 		const ctx = await resolveContext(context);
-		if (!isRecord(context.body) || context.body.version !== 1)
+		if (
+			!isRecord(context.body) ||
+			(context.body.version !== 1 && context.body.version !== 2)
+		)
 			throw new TypeError('Invalid Headless Sync request version.');
+		const managed = context.body.version === 2;
+		if (managed && typeof context.body.sessionKey !== 'string')
+			throw Error('Invalid session');
+		const sessionKey = managed
+			? (context.body.sessionKey as string)
+			: undefined;
+		await engine.verifySession(ctx, sessionKey);
 		const rawMutations = context.body.mutations ?? [];
 		const rawPulls = context.body.pulls ?? [];
 		if (!Array.isArray(rawMutations) || rawMutations.length > maxMutations)
@@ -123,7 +133,7 @@ export const headlessSyncRoute = <Ctx>(
 					mutation.name,
 					mutation.args,
 					ctx,
-					{ operationId: mutation.operationId }
+					{ operationId: mutation.operationId, sessionKey }
 				);
 				mutations.push({
 					operationId: mutation.operationId,
@@ -142,6 +152,7 @@ export const headlessSyncRoute = <Ctx>(
 		const pulls: HeadlessSyncResponse['pulls'] = [];
 		for (const pull of request.pulls ?? []) {
 			try {
+				await engine.verifySession(ctx, sessionKey);
 				const subscription = await engine.subscribe({
 					collection: pull.collection,
 					params: pull.params,
@@ -179,7 +190,10 @@ export const headlessSyncRoute = <Ctx>(
 				});
 			}
 		}
-		return { version: 1, mutations, pulls };
+		await engine.verifySession(ctx, sessionKey);
+		return managed
+			? { version: 2, sessionKey, mutations, pulls }
+			: { version: 1, mutations, pulls };
 	};
 };
 

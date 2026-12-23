@@ -189,6 +189,7 @@ export const indexedDbCollectionCache = <T>({
 		}
 		const db = await database();
 		return new Promise<R>((resolve, reject) => {
+			if (closed) throw Error('Closed Sync handle');
 			const request = run(
 				db.transaction(storeName, mode).objectStore(storeName)
 			);
@@ -233,6 +234,7 @@ export type SyncCollectionOptions<T> = {
 	 * Persist the pending-mutation queue so it survives a reload (offline) and
 	 * replays on connect. See {@link localStorageMutationStorage}.
 	 */
+	synthetic?: true;
 	storage?: MutationStorage;
 	/**
 	 * Persist confirmed rows locally for instant reads on reload and offline
@@ -284,6 +286,7 @@ export type SyncCollection<T> = {
 const SUBSCRIPTION_ID = 's';
 
 type PendingMutation<T> = {
+	sent?: boolean;
 	mutationId: number;
 	name: string;
 	args: unknown;
@@ -300,8 +303,8 @@ type PendingMutation<T> = {
  * authoritative diff already arrived) or reject (roll back). Framework-agnostic
  * (`get` + `subscribe`).
  *
- * Mutations are replayed on reconnect, so make server mutations idempotent —
- * delivery is at-least-once if an ack is lost across a drop.
+ * Unsent mutations wait for reconnect. Lost acknowledgements reject with an unknown outcome.
+ * Use createSyncClient with a managed session for durable recovery.
  */
 export const createSyncCollection = <T>(
 	options: SyncCollectionOptions<T>
@@ -310,6 +313,8 @@ export const createSyncCollection = <T>(
 	const reconnectMs = options.reconnectMs ?? 500;
 	const maxReconnectMs = options.maxReconnectMs ?? 10_000;
 	const serializer: FrameSerializer = options.serializer ?? jsonSerializer;
+	if (options.synthetic !== true && (options.storage || options.cache))
+		throw Error('Use a managed Sync client for persistence');
 	const Impl = options.webSocketImpl ?? globalThis.WebSocket;
 	if (!Impl) {
 		throw new Error(
@@ -466,6 +471,7 @@ export const createSyncCollection = <T>(
 
 	const sendMutate = (mutation: PendingMutation<T>) => {
 		if (connected) {
+			mutation.sent = true;
 			wsSend(
 				serializer.encodeClient({
 					type: 'mutate',
@@ -526,6 +532,17 @@ export const createSyncCollection = <T>(
 			if (closed || ws !== socket) return;
 			socket = undefined;
 			connected = false;
+			if (
+				options.synthetic !== true &&
+				pending.some((item) => item.sent)
+			) {
+				for (const item of [...pending])
+					if (item.sent)
+						settlePending(item.mutationId)?.reject(
+							Error('Sync outcome unknown')
+						);
+				recompute();
+			}
 			if (reconnectMs <= 0) {
 				setState({ status: 'closed' });
 				return;
@@ -544,6 +561,7 @@ export const createSyncCollection = <T>(
 			return;
 		}
 		const records = await options.storage.load();
+		if (closed) return;
 		for (const record of records) {
 			if (pending.some((m) => m.mutationId === record.mutationId)) {
 				continue;
@@ -575,6 +593,7 @@ export const createSyncCollection = <T>(
 		let snapshot: CollectionCacheSnapshot<T> | undefined;
 		try {
 			snapshot = await options.cache.load();
+			if (closed) return;
 		} catch {
 			return; // corrupt/unavailable cache: fall back to the server snapshot
 		}
@@ -613,6 +632,7 @@ export const createSyncCollection = <T>(
 		},
 		mutate: <R = unknown>(mutateOptions: MutateOptions<T>) =>
 			new Promise<R>((resolve, reject) => {
+				if (closed) throw Error('Closed Sync handle');
 				const mutation: PendingMutation<T> = {
 					mutationId: (mutationSeq += 1),
 					name: mutateOptions.name,
@@ -667,7 +687,8 @@ export const createSyncCollection = <T>(
 				mutation.reject(new Error('sync collection closed'));
 			}
 			persist();
-			setState({ status: 'closed' });
+			confirmed.clear();
+			setState({ data: [], status: 'closed' });
 			listeners.clear();
 		}
 	};
