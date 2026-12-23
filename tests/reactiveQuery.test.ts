@@ -382,6 +382,11 @@ describe('reactive queries — fan-out dedup', () => {
 		let rerunCount = 0;
 		engine.registerReactive(
 			defineReactiveQuery<Message>({
+				accessScope: () => ({
+					scope: 'public',
+					permissionRevision: '1',
+					share: true
+				}),
 				key: (message) => message.id,
 				name: 'allMessages',
 				run: ({ db }) => {
@@ -451,6 +456,11 @@ describe('reactive queries — fan-out dedup', () => {
 		const rerunCalls: unknown[] = [];
 		engine.registerReactive(
 			defineReactiveQuery<Message, void, { user: string }>({
+				accessScope: (_, ctx) => ({
+					scope: ctx.user,
+					permissionRevision: '1',
+					share: true
+				}),
 				key: (message) => message.id,
 				name: 'allMessages',
 				run: ({ ctx, db }) => {
@@ -508,6 +518,11 @@ describe('reactive queries — cross-client cache (1.3+)', () => {
 		let rerunCount = 0;
 		engine.registerReactive(
 			defineReactiveQuery<Message>({
+				accessScope: () => ({
+					scope: 'public',
+					permissionRevision: '1',
+					share: true
+				}),
 				key: (message) => message.id,
 				name: 'allMessages',
 				run: ({ db }) => {
@@ -558,6 +573,11 @@ describe('reactive queries — cross-client cache (1.3+)', () => {
 		let rerunCount = 0;
 		engine.registerReactive(
 			defineReactiveQuery<Message>({
+				accessScope: () => ({
+					scope: 'public',
+					permissionRevision: '1',
+					share: true
+				}),
 				key: (message) => message.id,
 				name: 'allMessages',
 				run: ({ db }) => {
@@ -619,6 +639,11 @@ describe('reactive queries — cross-client cache (1.3+)', () => {
 		let rerunCount = 0;
 		engine.registerReactive(
 			defineReactiveQuery<Message>({
+				accessScope: () => ({
+					scope: 'public',
+					permissionRevision: '1',
+					share: true
+				}),
 				key: (message) => message.id,
 				name: 'allMessages',
 				run: ({ db }) => {
@@ -650,6 +675,11 @@ describe('reactive queries — cross-client cache (1.3+)', () => {
 		const seen: unknown[] = [];
 		engine.registerReactive(
 			defineReactiveQuery<Message, void, { user: string }>({
+				accessScope: (_, ctx) => ({
+					scope: ctx.user,
+					permissionRevision: '1',
+					share: true
+				}),
 				key: (message) => message.id,
 				name: 'allMessages',
 				run: ({ ctx, db }) => {

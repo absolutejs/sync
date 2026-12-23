@@ -5,6 +5,30 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"manual": true,
+						"instruction": "Review reactive query access, pass plain JSON parameters, opt in to sharing only with trusted accessScope and resubscribe after permission changes. See README for the intentional 4.x behavior change."
+					},
+					"summary": "Isolate reactive results by default, recheck subscriber permissions, clear revoked views and fence stale reads during overlapping commits.",
+					"symbols": [
+						"createSyncEngine",
+						"defineReactiveQuery",
+						"ReactiveQueryContext",
+						"ReactiveQueryDefinition",
+						"SubscribeArgs",
+						"SyncEngine",
+						"SyncEngineOptions",
+						"ReactiveScope"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.6.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "Integrate Queue managed schedules, prevent local overlap and post-return retries and preserve structured PostgreSQL audit decisions",
 					"symbols": [

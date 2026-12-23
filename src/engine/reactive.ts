@@ -50,6 +50,8 @@ export type ReadHandle = {
 };
 
 export type ReactiveQueryContext<P, Ctx> = {
+	/** Verified binding captured at subscription time. */
+	access?: ReactiveScope;
 	/** Tracked reads — anything you read here becomes a live dependency. */
 	db: ReadHandle;
 	params: P;
@@ -64,6 +66,10 @@ export type ReactiveQueryDefinition<T, P = void, Ctx = CollectionContext> = {
 	/** Result-row identity (used to diff re-runs). */
 	key: (row: T) => RowKey;
 	/** Access control; return false (or throw) to deny the subscription. */
+	accessScope?: (
+		params: P,
+		ctx: Ctx
+	) => ReactiveScope | Promise<ReactiveScope>;
 	authorize?: (params: P, ctx: Ctx) => boolean | Promise<boolean>;
 };
 
@@ -76,3 +82,10 @@ export type ReactiveQueryDefinition<T, P = void, Ctx = CollectionContext> = {
 export const defineReactiveQuery = <T, P = void, Ctx = CollectionContext>(
 	definition: Omit<ReactiveQueryDefinition<T, P, Ctx>, 'kind'>
 ): ReactiveQueryDefinition<T, P, Ctx> => ({ ...definition, kind: 'reactive' });
+
+/** A host assertion about the complete visibility and query inputs. Sharing is opt-in. */
+export type ReactiveScope = {
+	scope: string;
+	permissionRevision: string;
+	share?: boolean;
+};

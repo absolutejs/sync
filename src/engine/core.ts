@@ -80,6 +80,7 @@ export type {
 export { defineReactiveQuery } from './reactive';
 export type {
 	ReactiveQueryContext,
+	ReactiveScope,
 	ReactiveQueryDefinition,
 	ReadHandle,
 	TableReader
