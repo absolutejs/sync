@@ -50,6 +50,7 @@ jobs:
       - run: bun run build
       - name: Tests, none skipped
         run: |
+          set -o pipefail
           bun test 2>&1 | tee test.log
           if grep -qE '^ +[1-9][0-9]* skip' test.log; then
             echo "::error::Tests were skipped; this job should provide everything they need"

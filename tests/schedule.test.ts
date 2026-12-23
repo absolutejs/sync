@@ -171,6 +171,19 @@ describe('scheduled plugin', () => {
 		);
 		// Constructing the plugin registers a cron job named `sync:tick`.
 		const plugin = scheduled({ engine });
-		expect(plugin).toBeDefined();
+		let job: { stop: () => void } | undefined;
+		plugin.state((store) => {
+			job = (
+				store as unknown as {
+					cron: Record<string, { stop: () => void }>;
+				}
+			).cron['sync:tick'];
+			return store;
+		});
+		try {
+			expect(job).toBeDefined();
+		} finally {
+			job?.stop();
+		}
 	});
 });
