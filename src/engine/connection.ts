@@ -57,7 +57,7 @@ export type FrameDiff<T = unknown> = {
  * `cursor` (1.17.0+) is an opaque cross-instance resume cursor — round-trip
  * it on `subscribe.since` to resume across cluster shards.
  */
-export type ServerFrame<T = unknown> =
+export type ServerFrame<T = unknown> = { sessionKey?: string } & (
 	| {
 			type: 'snapshot';
 			id: string;
@@ -105,7 +105,8 @@ export type ServerFrame<T = unknown> =
 			message: string;
 			/** Typed in 2.22; absent frames are treated as permanent. */
 			rejection?: SyncMutationRejection;
-	  };
+	  }
+);
 
 export type SyncConnectionOptions = {
 	engine: SyncEngine;
@@ -295,7 +296,30 @@ export const createSyncConnection = ({
 	// detect a slow client; reset to 0 on any non-backpressure return.
 	let framesSent = 0;
 	let slowSendsRecent = 0;
+	let activeKey: string | undefined;
+	let sending = Promise.resolve();
 	const send = (frame: ServerFrame) => {
+		const key = activeKey;
+		if (key === undefined) return deliver(frame);
+		sending = sending
+			.then(async () => {
+				try {
+					await engine.verifySession(ctx, key);
+					if (!closed)
+						deliver({ ...frame, sessionKey: key } as ServerFrame);
+				} catch {
+					if (!closed) {
+						deliver({
+							type: 'error',
+							message: 'Sync session ended'
+						});
+						close();
+					}
+				}
+			})
+			.catch(() => close());
+	};
+	const deliver = (frame: ServerFrame) => {
 		if (closed) return;
 		const ret = rawSend(frame);
 		if (ret === -1) {
@@ -374,7 +398,40 @@ export const createSyncConnection = ({
 
 	const handle = async (raw: unknown) => {
 		if (closed) return;
-		const frame = parseFrame(raw, serializer);
+		const packet =
+			typeof raw === 'string' ||
+			raw instanceof Uint8Array ||
+			raw instanceof ArrayBuffer
+				? serializer.decode(raw)
+				: raw;
+		const envelope = packet as
+			| { type?: unknown; sessionKey?: unknown; frame?: unknown }
+			| undefined;
+		const managed = envelope?.type === 'managed';
+		const frame = parseFrame(managed ? envelope.frame : packet, serializer);
+		if (managed && typeof envelope.sessionKey !== 'string') {
+			deliver({ type: 'error', message: 'Invalid session' });
+			return;
+		}
+		const sessionKey = managed
+			? (envelope.sessionKey as string)
+			: undefined;
+		if (frame?.type === 'mutate' || frame?.type === 'subscribe') {
+			try {
+				if (activeKey !== undefined && activeKey !== sessionKey)
+					throw Error();
+				if (engine.managedSessions || managed)
+					await engine.verifySession(ctx, sessionKey);
+				if (closed) return;
+				if (activeKey !== undefined && activeKey !== sessionKey)
+					throw Error();
+				activeKey = sessionKey;
+			} catch {
+				deliver({ type: 'error', message: 'Sync session ended' });
+				close();
+				return;
+			}
+		}
 		if (frame === undefined) {
 			send({ type: 'error', message: 'Malformed sync frame' });
 			return;
@@ -393,7 +450,7 @@ export const createSyncConnection = ({
 					frame.name,
 					frame.args,
 					ctx,
-					{ operationId: frame.operationId }
+					{ operationId: frame.operationId, sessionKey }
 				);
 				// The mutation's diffs were buffered during runMutation; flush them
 				// (as one frame) before the ack so the ack always arrives after.

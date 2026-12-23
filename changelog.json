@@ -8,6 +8,50 @@
 					"kind": "breaking",
 					"migration": {
 						"manual": true,
+						"instruction": "Migrate durable clients and headless workers to openSyncSession and protected stores. Use server sessionKey and matching durable receipt scope. Quarantine previous namespaces offline. Standalone persistence requires synthetic fixtures. See README."
+					},
+					"summary": "Fence local state by verified session, clear closed views and coordinate foreground and background mutation claims with scoped server receipts.",
+					"symbols": [
+						"openSyncSession",
+						"syncSessionKey",
+						"reviewSyncOperation",
+						"quarantineSyncNamespace",
+						"SyncSession",
+						"SyncSessionOptions",
+						"SyncIdentity",
+						"createSyncClient",
+						"DurableSyncClientOptions",
+						"SyncClientOptions",
+						"SyncClientRuntimeTransport",
+						"SyncCollectionOptions",
+						"SyncStoreOptions",
+						"SyncLocalTransaction",
+						"LocalMutationRecord",
+						"SyncEngine",
+						"SyncEngineOptions",
+						"MutationExecutionOptions",
+						"ServerFrame",
+						"HeadlessSyncRequest",
+						"HeadlessSyncResponse",
+						"RunHeadlessSyncOptions",
+						"runHeadlessSync",
+						"createSyncEngine",
+						"createSyncConnection",
+						"headlessSyncRoute",
+						"syncStore",
+						"createSyncCollection"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.7.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "breaking",
+					"migration": {
+						"manual": true,
 						"instruction": "Review reactive query access, pass plain JSON parameters, opt in to sharing only with trusted accessScope and resubscribe after permission changes. See README for the intentional 4.x behavior change."
 					},
 					"summary": "Isolate reactive results by default, recheck subscriber permissions, clear revoked views and fence stale reads during overlapping commits.",

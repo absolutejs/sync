@@ -14,6 +14,8 @@
  * transport, and client store land here as the read and write paths fill in.
  */
 
+export { syncSessionKey } from '../client/session';
+export type { SyncIdentity } from '../client/session';
 export { createMaterializedView, isEmptyViewDiff } from './materializedView';
 export type {
 	MaterializedView,

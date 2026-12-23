@@ -8,6 +8,22 @@ export type LocalOptimisticOperation =
 
 /** Durable outbound operation. Functions are deliberately excluded. */
 export type LocalMutationRecord = {
+	claim?: { request: string; id: string; until: number; retry: boolean };
+	held?: boolean;
+	review?: {
+		operator: string;
+		reason: string;
+		evidence: string;
+		outcome: 'confirmed' | 'no-effect';
+		at: number;
+	};
+	cutover?: {
+		operator: string;
+		reason: string;
+		evidence: string;
+		stopped: boolean;
+	};
+
 	/** Stable for the lifetime of this operation, including every retry. */
 	operationId: string;
 	/** Local collection key whose handle initiated the mutation. */
@@ -719,6 +735,7 @@ export const migrateSyncLocalMutationRecord = (
  * changes, so a crash cannot leave the two halves out of sync.
  */
 export type SyncLocalTransaction = {
+	protectedPersistence?: boolean;
 	/** Effective generated rule, when the adapter was created with a policy bundle. */
 	resolveMutationPolicy?: (name: string) => SyncLocalMutationPolicy;
 	getInstallationId: () => Promise<string | undefined>;
@@ -786,6 +803,7 @@ export const runSyncLocalPolicyTransaction = async <R>(options: {
 	};
 	const tx: SyncLocalTransaction = {
 		...raw,
+		protectedPersistence: options.protected,
 		resolveMutationPolicy: (name) =>
 			resolveSyncLocalMutationPolicy(policy, name),
 		getCollection: async <T>(key: string) => {
@@ -1120,7 +1138,7 @@ export const createMemorySyncLocalStore = ({
 				policy: localData,
 				protected: protector !== undefined,
 				raw: tx,
-				run
+				run: (tx) => run({ ...tx, protectedPersistence: false })
 			});
 			if (mode === 'readwrite') namespaces.set(namespace, working);
 			return result;

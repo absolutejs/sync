@@ -80,6 +80,7 @@ export type DurableMutationsOptions<Ctx = unknown> = {
 
 /** Optional execution metadata used by transports for replay-safe delivery. */
 export type MutationExecutionOptions = {
+	sessionKey?: string;
 	operationId?: string;
 };
 

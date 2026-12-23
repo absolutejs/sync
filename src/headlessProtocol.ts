@@ -2,7 +2,8 @@ import type { SyncMutationRejection } from './reconciliation';
 
 /** Versioned, finite HTTP protocol for service workers and native background work. */
 export type HeadlessSyncRequest = {
-	version: 1;
+	version: 1 | 2;
+	sessionKey?: string;
 	mutations?: HeadlessSyncMutation[];
 	pulls?: HeadlessSyncPull[];
 };
@@ -48,7 +49,8 @@ export type HeadlessSyncPullResult<T = unknown> =
 	| { id: string; type: 'error'; message: string };
 
 export type HeadlessSyncResponse = {
-	version: 1;
+	version: 1 | 2;
+	sessionKey?: string;
 	mutations: HeadlessSyncMutationResult[];
 	pulls: HeadlessSyncPullResult[];
 };

@@ -1,3 +1,9 @@
+import {
+	requireSession,
+	claimSyncOperation,
+	holdSyncOperation,
+	type SyncSession
+} from './session';
 import type {
 	HeadlessSyncPullResult,
 	HeadlessSyncRequest,
@@ -27,6 +33,8 @@ export type HeadlessSyncFetchResponse = {
 };
 
 export type RunHeadlessSyncOptions = {
+	session?: SyncSession;
+	synthetic?: true;
 	endpoint: string;
 	store: SyncLocalStore;
 	namespace: string;
@@ -86,11 +94,15 @@ const requireInteger = (value: number | undefined, fallback: number) => {
 const retryDelay = (attempt: number) =>
 	Math.min(30_000, 500 * 2 ** Math.max(0, attempt - 1));
 
-const parseResponse = (value: unknown): HeadlessSyncResponse => {
+const parseResponse = (
+	value: unknown,
+	session?: SyncSession
+): HeadlessSyncResponse => {
 	if (
 		typeof value !== 'object' ||
 		value === null ||
-		Reflect.get(value, 'version') !== 1 ||
+		Reflect.get(value, 'version') !== (session ? 2 : 1) ||
+		(session && Reflect.get(value, 'sessionKey') !== session.key) ||
 		!Array.isArray(Reflect.get(value, 'mutations')) ||
 		!Array.isArray(Reflect.get(value, 'pulls'))
 	)
@@ -145,6 +157,8 @@ const applyPull = (
  */
 export const runHeadlessSync = async ({
 	endpoint,
+	session,
+	synthetic,
 	store,
 	namespace,
 	collections,
@@ -160,6 +174,8 @@ export const runHeadlessSync = async ({
 		throw new TypeError(
 			'Headless Sync endpoint and namespace are required.'
 		);
+	requireSession({ store, namespace, session, synthetic });
+	if (session) await session.check('connect');
 	const maxMutations = requireInteger(configuredMaxMutations, 50);
 	const maxPulls = requireInteger(configuredMaxPulls, 50);
 	const maxAttempts = requireInteger(configuredMaxAttempts, 5);
@@ -170,6 +186,9 @@ export const runHeadlessSync = async ({
 		async (tx) => {
 			const due = (await tx.listMutations())
 				.filter(
+					(r) => !session || !r.claim || r.claim.until <= Date.now()
+				)
+				.filter(
 					(record) =>
 						record.state !== 'dead-letter' &&
 						(record.nextAttemptAt ?? 0) <= startedAt
@@ -177,6 +196,26 @@ export const runHeadlessSync = async ({
 				.slice(0, maxMutations);
 			const mutations: LocalMutationRecord[] = [];
 			for (const record of due) {
+				if (session) {
+					if (
+						record.claim &&
+						(!record.claim.retry || !session.retry)
+					) {
+						await holdSyncOperation(tx, record);
+						continue;
+					}
+					if (record.attempts >= maxAttempts) {
+						if (record.claim) await holdSyncOperation(tx, record);
+						continue;
+					}
+					const claimed = await claimSyncOperation(
+						tx,
+						session,
+						record
+					);
+					if (claimed) mutations.push(claimed);
+					continue;
+				}
 				const next = { ...record, attempts: record.attempts + 1 };
 				delete next.nextAttemptAt;
 				await tx.putMutation(next);
@@ -208,8 +247,18 @@ export const runHeadlessSync = async ({
 		}
 	);
 
+	if (session && !snapshot.mutations.length && !snapshot.pulls.length)
+		return {
+			acknowledged: 0,
+			conflictsDiscarded: 0,
+			conflictsRetried: 0,
+			deadLettered: 0,
+			pulled: 0,
+			retryScheduled: 0
+		};
 	const request: HeadlessSyncRequest = {
-		version: 1,
+		version: session ? 2 : 1,
+		...(session ? { sessionKey: session.key } : {}),
 		mutations: snapshot.mutations.map(({ operationId, name, args }) => ({
 			operationId,
 			name,
@@ -232,13 +281,42 @@ export const runHeadlessSync = async ({
 			globalThis.fetch(url, init) as Promise<HeadlessSyncFetchResponse>);
 	let response: HeadlessSyncResponse;
 	try {
+		const auth = await headers?.();
+		if (session) {
+			for (const row of snapshot.mutations)
+				await session.check('dispatch', row);
+			await store.transaction(namespace, 'readonly', async (tx) => {
+				for (const sent of snapshot.mutations) {
+					const row = await tx.getMutation(sent.operationId);
+					if (
+						!row?.claim ||
+						row.held ||
+						row.claim.id !== sent.claim?.id ||
+						row.claim.until <= Date.now() ||
+						row.name !== sent.name ||
+						JSON.stringify(row.args) !== JSON.stringify(sent.args)
+					)
+						throw Error('Sync claim changed');
+				}
+				for (const { collection, record } of snapshot.pulls) {
+					if (
+						record &&
+						(record.collection !== collection.collection ||
+							JSON.stringify(record.params) !==
+								JSON.stringify(collection.params))
+					)
+						throw Error('Sync collection binding mismatch');
+				}
+			});
+			if (!session.valid()) throw Error('Sync session ended');
+		}
 		const fetched = await fetchImpl(endpoint, {
 			body: JSON.stringify(request),
 			credentials: 'include',
 			headers: {
 				accept: 'application/json',
 				'content-type': 'application/json',
-				...(await headers?.())
+				...auth
 			},
 			method: 'POST',
 			redirect: 'error'
@@ -247,16 +325,62 @@ export const runHeadlessSync = async ({
 			throw new Error(
 				`Headless Sync failed with HTTP ${fetched.status}.`
 			);
-		response = parseResponse(await fetched.json());
+		response = parseResponse(await fetched.json(), session);
+		if (session) {
+			const ids = new Set(snapshot.mutations.map((r) => r.operationId)),
+				pulls = new Set(snapshot.pulls.map((_, i) => String(i)));
+			for (const item of response.mutations)
+				if (
+					!ids.delete(item.operationId) ||
+					!['ack', 'reject'].includes(item.status)
+				)
+					throw Error('Ambiguous Sync receipt');
+			for (const item of response.pulls) {
+				if (
+					!pulls.delete(item.id) ||
+					!['error', 'snapshot', 'diff'].includes(item.type)
+				)
+					throw Error('Invalid Sync pull');
+				if (
+					item.type !== 'error' &&
+					(!Number.isSafeInteger(item.version) ||
+						item.version < 0 ||
+						typeof item.cursor !== 'string' ||
+						(item.type === 'snapshot'
+							? !Array.isArray(item.rows)
+							: ![item.added, item.changed, item.removed].every(
+									Array.isArray
+								)))
+				)
+					throw Error('Invalid Sync snapshot');
+			}
+			if (ids.size || pulls.size) throw Error('Incomplete Sync response');
+			await session.check('commit');
+		}
 	} catch (error) {
 		await store.transaction(namespace, 'readwrite', async (tx) => {
 			for (const sent of snapshot.mutations) {
 				const current = await tx.getMutation(sent.operationId);
-				if (current?.attempts !== sent.attempts) continue;
+				if (
+					current?.attempts !== sent.attempts ||
+					current.held ||
+					(session && current.claim?.id !== sent.claim?.id)
+				)
+					continue;
+				if (
+					session &&
+					(!session.retry || current.attempts >= maxAttempts)
+				) {
+					await holdSyncOperation(tx, current);
+					continue;
+				}
 				await tx.putMutation({
 					...current,
-					lastError:
-						error instanceof Error ? error.message : String(error),
+					lastError: session
+						? 'Sync delivery uncertain'
+						: error instanceof Error
+							? error.message
+							: String(error),
 					nextAttemptAt:
 						now() + Math.max(0, retryBackoff(current.attempts))
 				});
@@ -282,11 +406,21 @@ export const runHeadlessSync = async ({
 	await store.transaction(namespace, 'readwrite', async (tx) => {
 		for (const sent of snapshot.mutations) {
 			const current = await tx.getMutation(sent.operationId);
-			if (current?.attempts !== sent.attempts) continue;
+			if (
+				current?.attempts !== sent.attempts ||
+				current.held ||
+				(session && current.claim?.id !== sent.claim?.id)
+			)
+				continue;
 			const outcome = mutationResults.get(sent.operationId);
 			if (outcome?.status === 'ack') {
 				await tx.deleteMutation(sent.operationId);
 				result.acknowledged += 1;
+				continue;
+			}
+			if (session) {
+				await holdSyncOperation(tx, sent);
+				result.deadLettered++;
 				continue;
 			}
 			const rejection: SyncMutationRejection =
@@ -356,6 +490,10 @@ export const runHeadlessSync = async ({
 		for (let index = 0; index < snapshot.pulls.length; index += 1) {
 			const baseline = snapshot.pulls[index]!;
 			const pull = pullResults.get(String(index));
+			if (session && pull?.type === 'error') {
+				await tx.deleteCollection(baseline.collection.localKey);
+				continue;
+			}
 			if (pull === undefined || pull.type === 'error') continue;
 			const current = await tx.getCollection(
 				baseline.collection.localKey

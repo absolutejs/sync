@@ -62,6 +62,7 @@ describe('createSyncCollection offline persistence', () => {
 	test('persists the pending queue on mutate and clears it on ack', async () => {
 		const { storage, saved } = memoryStorage();
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,
@@ -85,6 +86,7 @@ describe('createSyncCollection offline persistence', () => {
 			{ mutationId: 7, name: 'createOrder', args: { id: 7 } }
 		]);
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,
@@ -107,6 +109,7 @@ describe('createSyncCollection offline persistence', () => {
 			{ mutationId: 7, name: 'createOrder', args: { id: 7 } }
 		]);
 		const store = createSyncCollection<Order>({
+			synthetic: true,
 			url: 'ws://localhost/sync/ws',
 			collection: 'orders',
 			webSocketImpl: Impl,

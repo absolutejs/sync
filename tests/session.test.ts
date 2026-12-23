@@ -1,0 +1,447 @@
+import { expect, test } from 'bun:test';
+import { IDBFactory } from 'fake-indexeddb';
+import {
+	createSyncClient,
+	createMemorySyncLocalStore,
+	createIndexedDbSyncLocalStore,
+	openSyncSession,
+	quarantineSyncNamespace,
+	reviewSyncOperation,
+	runHeadlessSync,
+	syncSessionKey,
+	createSyncCollection,
+	type LocalMutationRecord,
+	type SyncLocalStore,
+	type SyncSession
+} from '../src/client';
+import { createSyncEngine } from '../src/engine/syncEngine';
+import { createSyncConnection } from '../src/engine/connection';
+import { defineMutation } from '../src/engine/mutation';
+import { headlessSyncRoute } from '../src/engine/routes';
+
+const identity = {
+	tenant: 't',
+	actor: 'a',
+	account: '1',
+	permissionRevision: 'r',
+	sessionId: 's'
+};
+const namespace = 'device-s';
+const opts = (store: SyncLocalStore) => ({
+	store,
+	namespace,
+	identity,
+	signal: new AbortController().signal,
+	verify: () => true,
+	readUntil: Date.now() + 60000
+});
+const open = (store = createMemorySyncLocalStore(), retry = false) =>
+	openSyncSession({
+		...opts(store),
+		synthetic: true,
+		retry: retry ? 'durable-receipts' : 'review'
+	});
+const row: LocalMutationRecord = {
+	operationId: 'op',
+	name: 'send',
+	args: { n: 1 },
+	attempts: 0,
+	createdAt: 1,
+	optimistic: [],
+	inverse: []
+};
+const push = (store: SyncLocalStore) =>
+	store.transaction(namespace, 'readwrite', (tx) => tx.putMutation(row));
+const read = (store: SyncLocalStore) =>
+	store.transaction(namespace, 'readonly', (tx) => tx.getMutation('op'));
+const wiring = (session: SyncSession) => ({
+	store: session.store,
+	namespace,
+	session
+});
+const run = (
+	session: SyncSession,
+	fetch: Parameters<typeof runHeadlessSync>[0]['fetch']
+) =>
+	runHeadlessSync({
+		...wiring(session),
+		endpoint: 'https://offline.invalid',
+		fetch
+	});
+const response = (session: SyncSession) => ({
+	ok: true,
+	status: 200,
+	json: async () => ({
+		version: 2,
+		sessionKey: session.key,
+		mutations: [{ operationId: 'op', status: 'ack' }],
+		pulls: []
+	})
+});
+const wait = async (fn: () => boolean) => {
+	for (let i = 0; i < 100 && !fn(); i++) await Bun.sleep(3);
+	expect(fn()).toBe(true);
+};
+test('require verification, bounded leases, explicit fixture and protected transactions', async () => {
+	const store = createMemorySyncLocalStore();
+	await expect(openSyncSession(opts(store))).rejects.toThrow();
+	await expect(
+		openSyncSession({
+			...opts(store),
+			synthetic: true,
+			verify: () => false
+		})
+	).rejects.toThrow();
+	await expect(
+		openSyncSession({
+			...opts(store),
+			synthetic: true,
+			readUntil: Date.now() + 90000000
+		})
+	).rejects.toThrow();
+	await expect(
+		runHeadlessSync({ store, namespace, endpoint: 'offline' })
+	).rejects.toThrow();
+	expect(() =>
+		createSyncClient({ url: 'offline', durable: { namespace, store } })
+	).toThrow();
+	expect(() =>
+		createSyncCollection({
+			url: 'offline',
+			collection: 'a',
+			cache: { load: async () => undefined, save: async () => {} }
+		})
+	).toThrow();
+});
+test('reviewed legacy cutover erases snapshots and quarantines protected operations once', async () => {
+	const store = createIndexedDbSyncLocalStore({
+		indexedDB: new IDBFactory(),
+		protection: {
+			prepare: async () => ({
+				id: 'offline-fixture',
+				seal: (x) => btoa(x),
+				open: (x) => atob(x)
+			})
+		}
+	});
+	await push(store);
+	await store.transaction(namespace, 'readwrite', (tx) =>
+		tx.putCollection('a', { version: 0, rows: [{ id: 1 }] })
+	);
+	await expect(openSyncSession(opts(store))).rejects.toThrow();
+	await expect(
+		quarantineSyncNamespace({ store, namespace })
+	).rejects.toThrow();
+	const evidence = { operator: 'op', reason: 'cutover', evidence: 'audit1' };
+	await quarantineSyncNamespace({
+		store,
+		namespace,
+		review: { ...evidence, stopped: true }
+	});
+	expect(
+		await store.transaction(namespace, 'readonly', (tx) =>
+			tx.listCollections()
+		)
+	).toEqual([]);
+	expect((await read(store))?.held).toBe(true);
+	const review = {
+		...evidence,
+		store,
+		namespace,
+		operationId: 'op',
+		outcome: 'no-effect' as const,
+		verify: async () => true
+	};
+	await expect(
+		reviewSyncOperation({ ...review, verify: async () => false })
+	).rejects.toThrow();
+	await reviewSyncOperation(review);
+	await expect(reviewSyncOperation(review)).rejects.toThrow();
+	await expect(openSyncSession(opts(store))).rejects.toThrow();
+	const s = await openSyncSession({
+		...opts(store),
+		namespace: 'new',
+		identity: { ...identity, sessionId: 'new' }
+	});
+	s.close();
+});
+for (const backend of ['memory', 'idb'])
+	test(
+		backend + ' concurrent background workers take one claim',
+		async () => {
+			const store =
+				backend === 'memory'
+					? createMemorySyncLocalStore()
+					: createIndexedDbSyncLocalStore({
+							indexedDB: new IDBFactory()
+						});
+			const a = await open(store),
+				b = await open(store);
+			await push(a.store);
+			let calls = 0;
+			const started = Promise.withResolvers<void>(),
+				end = Promise.withResolvers<void>();
+			const send = async () => {
+				calls++;
+				started.resolve();
+				await end.promise;
+				return response(a);
+			};
+			const first = run(a, send);
+			await started.promise;
+			await run(b, send);
+			end.resolve();
+			expect((await first).acknowledged).toBe(1);
+			expect(calls).toBe(1);
+			expect(await read(store)).toBeUndefined();
+			a.close();
+			b.close();
+		}
+	);
+test('lost reply stays held unless durable retry was approved for this exact attempt', async () => {
+	for (const retry of [false, true]) {
+		const s = await open(createMemorySyncLocalStore(), retry);
+		await push(s.store);
+		let calls = 0;
+		await expect(
+			run(s, async () => {
+				calls++;
+				throw Error('lost');
+			})
+		).rejects.toThrow();
+		const item = (await read(s.store))!;
+		expect(!!item.held).toBe(!retry);
+		await s.store.transaction(namespace, 'readwrite', (tx) =>
+			tx.putMutation({
+				...item,
+				nextAttemptAt: 0,
+				claim: { ...item.claim!, until: 0 }
+			})
+		);
+		await run(s, async (_, init) => {
+			calls++;
+			expect(JSON.parse(init.body).mutations[0]).toMatchObject({
+				operationId: 'op',
+				args: { n: 1 }
+			});
+			return response(s);
+		});
+		expect(calls).toBe(retry ? 2 : 1);
+		s.close();
+	}
+});
+test('logout during first pull blocks late cache creation even in a second session', async () => {
+	const store = createMemorySyncLocalStore(),
+		a = await open(store),
+		b = await open(store);
+	const pending = runHeadlessSync({
+		...wiring(b),
+		endpoint: 'offline',
+		collections: [{ collection: 't', localKey: 't' }],
+		fetch: async () => {
+			await a.logout();
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					version: 2,
+					sessionKey: b.key,
+					pulls: [
+						{
+							type: 'snapshot',
+							id: '0',
+							version: 1,
+							cursor: '1',
+							rows: [{ id: 7 }]
+						}
+					],
+					mutations: []
+				})
+			};
+		}
+	});
+	await expect(pending).rejects.toThrow();
+	expect(
+		await store.transaction(namespace, 'readonly', (tx) =>
+			tx.listCollections()
+		)
+	).toEqual([]);
+	b.close();
+});
+test('session mismatch blocks HTTP and socket dispatch, receipt scope is independently checked', async () => {
+	let sent = 0,
+		key = syncSessionKey(identity),
+		scope = key;
+	const e = createSyncEngine({
+		sessionKey: () => key,
+		durableMutations: {
+			scope: () => scope,
+			run: async (_, apply) => ({
+				result: await apply({}),
+				replayed: false
+			})
+		}
+	});
+	e.registerMutation(defineMutation({ name: 'send', handler: () => ++sent }));
+	const conn = createSyncConnection({ engine: e, ctx: {}, send: () => {} });
+	const route = headlessSyncRoute(e, { resolveContext: () => ({}) });
+	const body = { version: 2, sessionKey: key, mutations: [row], pulls: [] };
+	const request = () => route({ body, query: {} });
+	key = 'other';
+	await expect(request()).rejects.toThrow();
+	await conn.handle({
+		type: 'managed',
+		sessionKey: body.sessionKey,
+		frame: { type: 'mutate', mutationId: 1, ...row }
+	});
+	expect(sent).toBe(0);
+	key = body.sessionKey;
+	scope = 'wrong';
+	expect((await request()).mutations[0]?.status).toBe('reject');
+	expect(sent).toBe(0);
+	scope = key;
+	expect((await request()).mutations[0]?.status).toBe('ack');
+	expect(sent).toBe(1);
+});
+class Socket {
+	static sockets: Socket[] = [];
+	sent: string[] = [];
+	onopen = () => {};
+	onclose = () => {};
+	onmessage = (_: { data: string }) => {};
+	constructor() {
+		Socket.sockets.push(this);
+	}
+	send(data: string) {
+		this.sent.push(data);
+	}
+	close() {
+		this.onclose();
+	}
+}
+test('deleted operations cannot send, old sockets cannot update and closing clears handles', async () => {
+	const store = createMemorySyncLocalStore(),
+		s = await open(store);
+	await push(s.store);
+	const client = createSyncClient({
+		durable: wiring(s),
+		url: 'offline',
+		webSocketImpl: Socket as never
+	});
+	const h = client.collection({ collection: 't' });
+	await wait(() => Socket.sockets.length > 0);
+	const old = Socket.sockets.at(-1)!;
+	await s.store.transaction(namespace, 'readwrite', (tx) =>
+		tx.deleteMutation('op')
+	);
+	old.onopen();
+	await wait(() => old.sent.length > 0);
+	const show = (n: number) =>
+		old.onmessage({
+			data: JSON.stringify({
+				sessionKey: s.key,
+				type: 'snapshot',
+				id: 'c0',
+				rows: [{ id: n }]
+			})
+		});
+	show(1);
+	await wait(() => h.get().data.length === 1);
+	expect(old.sent.some((x) => x.includes('mutate'))).toBe(false);
+	client.reconnect();
+	show(2);
+	await Bun.sleep(10);
+	expect(h.get().data).toEqual([{ id: 1 }]);
+	await s.logout();
+	expect(h.get().data).toEqual([]);
+	expect(client.status().connection).toBe('closed');
+});
+test('managed socket round trip and verified scope', async () => {
+	let sends = 0;
+	const s = await open();
+	const e = createSyncEngine({
+		sessionKey: () => s.key,
+		durableMutations: {
+			scope: () => s.key,
+			run: async (_, apply) => ({
+				result: await apply({}),
+				replayed: false
+			})
+		}
+	});
+	e.registerMutation(
+		defineMutation({ name: 'send', handler: () => ++sends })
+	);
+	class Wired extends Socket {
+		c = createSyncConnection({
+			engine: e,
+			ctx: {},
+			send: (frame) => this.onmessage({ data: JSON.stringify(frame) })
+		});
+		override send(data: string) {
+			void this.c.handle(data);
+		}
+	}
+	const c = createSyncClient({
+		url: 'offline',
+		webSocketImpl: Wired as never,
+		durable: wiring(s)
+	});
+	const h = c.collection({ collection: 'x' });
+	await wait(() => Socket.sockets.at(-1) instanceof Wired);
+	Socket.sockets.at(-1)!.onopen();
+	expect(await h.mutate<number>({ name: 'send', args: {} })).toBe(1);
+	expect(sends).toBe(1);
+	s.close();
+});
+
+test('changing a protected retry forces review even with durable receipts', async () => {
+	const s = await open(createMemorySyncLocalStore(), true);
+	await push(s.store);
+	await expect(
+		run(s, async () => {
+			throw Error('lost');
+		})
+	).rejects.toThrow();
+	const item = (await read(s.store))!;
+	await s.store.transaction(namespace, 'readwrite', (tx) =>
+		tx.putMutation({
+			...item,
+			args: { n: 2 },
+			nextAttemptAt: 0,
+			claim: { ...item.claim!, until: 0 }
+		})
+	);
+	let sent = false;
+	await run(s, async () => {
+		sent = true;
+		return response(s);
+	});
+	expect(sent).toBe(false);
+	expect((await read(s.store))?.held).toBe(true);
+	s.close();
+});
+test('offline lease expiry clears a cached handle', async () => {
+	const s = await openSyncSession({
+		...opts(createMemorySyncLocalStore()),
+		synthetic: true,
+		readUntil: Date.now() + 150
+	});
+	await s.store.transaction(namespace, 'readwrite', (tx) =>
+		tx.putCollection('a', {
+			collection: 'a',
+			rows: [{ id: 1 }],
+			version: 1
+		})
+	);
+	const c = createSyncClient({
+		url: 'offline',
+		durable: wiring(s),
+		webSocketImpl: Socket as never
+	});
+	const h = c.collection({ collection: 'a' });
+	await wait(() => h.get().data.length === 1);
+	await wait(() => s.signal.aborted);
+	expect(h.get().data).toEqual([]);
+	expect(c.status().connection).toBe('closed');
+});

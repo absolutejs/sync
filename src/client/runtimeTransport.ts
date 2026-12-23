@@ -36,6 +36,8 @@ export type SyncFlushResult = {
 
 export type SyncClientRuntimeTransport = {
 	durable?: {
+		session?: import('./session').SyncSession;
+		synthetic?: true;
 		createId?: () => string;
 		onError?: (error: unknown) => void;
 		maxAttempts?: number;
