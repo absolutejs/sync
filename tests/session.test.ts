@@ -534,3 +534,95 @@ test('an outage cannot renew the offline lease or reopen an expired client', asy
 	expect(h.get().data).toEqual([]);
 	expect(Socket.sockets.length).toBe(start);
 });
+import { openDocumentSession, createCollaborativeText } from '../src/client';
+import { createTextCrdt } from '../src/crdt';
+test('document removal isolates siblings and quarantines protected edits until verified fresh review', async () => {
+	const store = createMemorySyncLocalStore();
+	const parent = await open(store);
+	const errors: Error[] = [];
+	const start = async (id: string) => {
+		const session = await openDocumentSession(parent, 'notes', id, 'tab');
+		const count = Socket.sockets.length;
+		const editor = createCollaborativeText({
+			url: 'offline',
+			collection: 'notes',
+			id,
+			session,
+			field: 'body',
+			webSocketImpl: Socket as never,
+			onStorageError: (e) => errors.push(e)
+		});
+		expect(() => editor.setText('before hydration')).toThrow();
+		await wait(() => Socket.sockets.length > count);
+		const socket = Socket.sockets.at(-1)!;
+		socket.onopen();
+		await wait(() => socket.sent.length > 0);
+		const send = (rows: unknown[]) =>
+			socket.onmessage({
+				data: JSON.stringify({
+					sessionKey: session.key,
+					type: 'snapshot',
+					id: 'c0',
+					rows
+				})
+			});
+		const doc = createTextCrdt('server');
+		doc.setText(id);
+		send([{ id, generation: 'one', revision: 1, body: doc.state() }]);
+		await wait(() => editor.get().ready);
+		return { send, session, editor, socket };
+	};
+	const first = await start('a'),
+		second = await start('b');
+	first.editor.setText('ax');
+	await wait(() => first.socket.sent.some((x) => x.includes('mutate')));
+	first.send([]);
+	await wait(() => first.editor.get().status === 'closed');
+	expect(first.editor.get().text).toBe('');
+	expect(() => first.editor.setText('late')).toThrow();
+	expect(second.editor.get().text).toBe('b');
+	expect(parent.valid()).toBe(true);
+	await first.session.logout();
+	const ns = first.session.namespace;
+	const held = await store.transaction(ns, 'readonly', (tx) =>
+		tx.listMutations()
+	);
+	expect(held).toHaveLength(1);
+	expect(held[0]!.held).toBe(true);
+	const review = {
+		store,
+		namespace: ns,
+		operationId: held[0]!.operationId,
+		synthetic: true as const,
+		operator: 'alice',
+		reason: 'lookup',
+		evidence: 'verified',
+		outcome: 'confirmed' as const,
+		verify: async () => true
+	};
+	await expect(
+		reviewSyncOperation({ ...review, freshSession: parent })
+	).rejects.toThrow();
+	const fresh = await openSyncSession({
+		...opts(store),
+		identity: { ...identity, sessionId: 'new' },
+		namespace: 'fresh',
+		synthetic: true
+	});
+	await reviewSyncOperation({ ...review, freshSession: fresh });
+	second.editor.setText('bx');
+	second.editor.close();
+	await second.session.logout();
+	expect(
+		(
+			await store.transaction(
+				second.session.namespace,
+				'readonly',
+				(tx) => tx.listMutations()
+			)
+		).some((r) => r.held)
+	).toBe(true);
+	fresh.close();
+	parent.close();
+	expect(errors).toEqual([]);
+});

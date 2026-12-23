@@ -232,3 +232,11 @@ export type {
 	DeliveryProbeReport
 } from './deliveryProbe';
 export * from './checkpoint';
+export type {
+	DocumentOptions,
+	DocumentKey,
+	DocumentStore,
+	DocumentRecord,
+	DocumentReview
+} from './documents';
+export { defineDocument } from './documents';

@@ -43,6 +43,7 @@ export type {
 } from './presence';
 
 export {
+	openDocumentSession,
 	openSyncSession,
 	quarantineSyncNamespace,
 	reviewSyncOperation,

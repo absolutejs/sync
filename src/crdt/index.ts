@@ -179,7 +179,7 @@ export type TextElement = {
 };
 
 /** Serializable state of a {@link TextCrdt} — safe to store as a row field. */
-export type TextState = { elements: TextElement[] };
+export type TextState = { elements: TextElement[]; retired?: string[] };
 
 // Sibling order (same `after`): higher clock first, then higher replica id.
 const compare = (a: TextElement, b: TextElement) => {
@@ -237,19 +237,54 @@ export const textOf = (state: TextState): string =>
 
 /** Merge two text-CRDT states (commutative/idempotent). Pure — for server mutations. */
 export const mergeTextState = (a: TextState, b: TextState): TextState => {
+	const retired = new Set([...(a.retired ?? []), ...(b.retired ?? [])]);
 	const byId = new Map<string, TextElement>();
-	for (const element of [...a.elements, ...b.elements]) {
-		const existing = byId.get(element.id);
-		byId.set(
-			element.id,
-			existing === undefined
-				? element
-				: { ...existing, deleted: existing.deleted || element.deleted }
-		);
+	for (const id of retired) {
+		if (
+			typeof id !== 'string' ||
+			!/^.+:[1-9][0-9]*$/.test(id) ||
+			!Number.isSafeInteger(Number(id.slice(id.lastIndexOf(':') + 1)))
+		)
+			throw Error('Invalid retired id');
 	}
-	return { elements: [...byId.values()] };
+	for (const element of [...a.elements, ...b.elements]) {
+		const { id, after, replica, clock, value, deleted } = element;
+		if (
+			!Number.isSafeInteger(clock) ||
+			clock <= 0 ||
+			typeof replica !== 'string' ||
+			!replica ||
+			id !== replica + ':' + clock ||
+			typeof value !== 'string' ||
+			[...value].length !== 1 ||
+			typeof deleted !== 'boolean' ||
+			(after !== null && typeof after !== 'string')
+		)
+			throw Error('Invalid text operation');
+		if (retired.has(id)) continue;
+		const prior = byId.get(id);
+		if (prior && (prior.after !== after || prior.value !== value))
+			throw Error('Conflicting text operation');
+		byId.set(id, {
+			id,
+			after,
+			replica,
+			clock,
+			value,
+			deleted: deleted || prior?.deleted === true
+		});
+	}
+	for (const element of byId.values()) {
+		const anchor =
+			element.after === null ? undefined : byId.get(element.after);
+		if (anchor && anchor.clock >= element.clock)
+			throw Error('Invalid text anchor');
+	}
+	return {
+		elements: [...byId.values()],
+		...(retired.size ? { retired: [...retired].sort() } : {})
+	};
 };
-
 /** How many tombstones (deleted-but-retained elements) a state carries. Use it
  * to decide when to {@link compact} (e.g. a server-side threshold). */
 export const tombstoneCount = (state: TextState): number =>
@@ -262,13 +297,8 @@ export const tombstoneCount = (state: TextState): number =>
  * Drop tombstones that no remaining element anchors to (`after`), bounding state
  * growth from deletions — the visible text is unchanged. Pure.
  *
- * Future inserts only ever anchor to *visible* elements, so a tombstone nothing
- * currently references will never be referenced again; removing it is safe for
- * the canonical (server-held) state. Run it server-side on the stored state
- * (e.g. once `tombstoneCount` crosses a threshold); clients adopt the compacted
- * state on the next broadcast. {@link textOf}/{@link mergeTextState} and the
- * linearizer tolerate a stale client that briefly references a compacted
- * tombstone (its insert is re-rooted deterministically, not lost).
+ * Retain removed IDs so an older full state cannot restore deleted content.
+ * Live server compaction instead requires a reviewed generation change.
  */
 export const compact = (state: TextState): TextState => {
 	const byId = new Map(
@@ -293,6 +323,14 @@ export const compact = (state: TextState): TextState => {
 		}
 	}
 	return {
+		retired: [
+			...new Set([
+				...(state.retired ?? []),
+				...state.elements
+					.filter((e) => e.deleted && !keep.has(e.id))
+					.map((e) => e.id)
+			])
+		].sort(),
 		elements: state.elements.filter(
 			(element) => !element.deleted || keep.has(element.id)
 		)
@@ -329,13 +367,24 @@ export const createTextCrdt = (
 	// does not, so a client only ever re-broadcasts its own ops.
 	const pending = new Map<string, TextElement>();
 	let clock = 0;
-	if (initial !== undefined) {
-		for (const element of initial.elements) {
+	let retired: string[] = [];
+	const merge = (state: TextState) => {
+		const merged = mergeTextState(
+			{ elements: [...elements.values()], retired },
+			state
+		);
+		retired = merged.retired ?? [];
+		elements.clear();
+		for (const id of retired) {
+			pending.delete(id);
+			clock = Math.max(clock, Number(id.slice(id.lastIndexOf(':') + 1)));
+		}
+		for (const element of merged.elements) {
 			elements.set(element.id, element);
 			clock = Math.max(clock, element.clock);
 		}
-	}
-
+	};
+	if (initial) merge(initial);
 	const visible = () =>
 		linearize([...elements.values()]).filter((element) => !element.deleted);
 
@@ -374,27 +423,14 @@ export const createTextCrdt = (
 		text: () => textOf({ elements: [...elements.values()] }),
 		insert,
 		delete: remove,
-		merge: (state) => {
-			for (const element of state.elements) {
-				const existing = elements.get(element.id);
-				elements.set(
-					element.id,
-					existing === undefined
-						? element
-						: {
-								...existing,
-								deleted: existing.deleted || element.deleted
-							}
-				);
-				clock = Math.max(clock, element.clock);
-			}
-		},
+		merge,
 		// Reconcile to `next` by editing only the changed middle: keep the common
 		// prefix/suffix, delete the old middle, insert the new — so two clients
 		// typing in different places merge instead of overwriting.
-		setText: (next) => {
-			const current = textOf({ elements: [...elements.values()] });
-			if (current === next) {
+		setText: (value) => {
+			const next = [...value];
+			const current = visible().map((e) => e.value);
+			if (current.join('') === value) {
 				return;
 			}
 			let prefix = 0;
@@ -414,14 +450,19 @@ export const createTextCrdt = (
 			if (removed > 0) {
 				remove(prefix, removed);
 			}
-			const inserted = next.slice(prefix, next.length - suffix);
+			const inserted = next.slice(prefix, next.length - suffix).join('');
 			if (inserted.length > 0) {
 				insert(prefix, inserted);
 			}
 		},
-		state: () => ({ elements: [...elements.values()] }),
+		state: () => ({
+			elements: [...elements.values()].map((e) => ({ ...e })),
+			...(retired.length ? { retired: [...retired] } : {})
+		}),
 		takeDelta: () => {
-			const delta = { elements: [...pending.values()] };
+			const delta = {
+				elements: [...pending.values()].map((e) => ({ ...e }))
+			};
 			pending.clear();
 
 			return delta;

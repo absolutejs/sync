@@ -1,3 +1,5 @@
+import { managedEditor } from './managedEditor';
+import type { SyncSession } from './session';
 import { createSyncCollection } from './syncCollection';
 import type { SyncCollectionStatus } from './syncCollection';
 import { createTextCrdt } from '../crdt';
@@ -12,6 +14,11 @@ import type { RowKey } from '../engine/types';
  * (override with `mutation`), which merges instead of overwriting.
  */
 export type CollaborativeTextOptions<State = TextState> = {
+	synthetic?: true;
+	/** A dedicated protected document session. Closing retires its namespace. */
+	session?: SyncSession;
+	onStorageError?: (error: Error) => void;
+	socketTicket?: () => Promise<string>;
 	/** The sync WebSocket URL (same one your collections use). */
 	url: string;
 	/** Collection (and table) name holding the document rows. */
@@ -33,7 +40,7 @@ export type CollaborativeTextOptions<State = TextState> = {
 	 * Pass e.g. `(replica) => createYjsText(replica)` from `@absolutejs/sync-yjs`
 	 * — it must match the backend the server registered for this field.
 	 */
-	create?: (replica: string) => CrdtText<State>;
+	create?: (replica: string, initial?: State) => CrdtText<State>;
 	/** WebSocket implementation (defaults to the global one). */
 	webSocketImpl?: typeof WebSocket;
 };
@@ -87,6 +94,8 @@ export type CollaborativeText = {
 export const createCollaborativeText = <State = TextState>(
 	options: CollaborativeTextOptions<State>
 ): CollaborativeText => {
+	if (options.synthetic !== true) return managedEditor(options);
+	if (options.session) throw Error('Synthetic editor cannot use a session');
 	const keyField = options.keyField ?? 'id';
 	const mutation = options.mutation ?? `${options.collection}:merge`;
 	const replica = options.replica ?? globalThis.crypto.randomUUID();
@@ -199,6 +208,7 @@ export const createCollaborativeText = <State = TextState>(
 			};
 		},
 		setText(next) {
+			if (closed) throw Error('Document closed');
 			if (!current.ready) {
 				// Nothing to change: the empty text an editor reports while
 				// it loads must not become an edit.
@@ -221,6 +231,14 @@ export const createCollaborativeText = <State = TextState>(
 		indexOfAnchor: (anchor) => crdt.indexOfAnchor?.(anchor) ?? 0,
 		close() {
 			closed = true;
+			current = {
+				ready: false,
+				status: 'closed',
+				text: '',
+				unsent: 0,
+				refused: null
+			};
+			emit();
 			unsubscribe();
 			collection.close();
 			subscribers.clear();

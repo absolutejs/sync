@@ -37,6 +37,7 @@ const socket = () => {
 
 const open = () => {
 	const text = createCollaborativeText({
+		synthetic: true,
 		collection: 'docs',
 		field: 'body',
 		id: 'doc-1',
