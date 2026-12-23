@@ -6,6 +6,26 @@
 			"changes": [
 				{
 					"kind": "changed",
+					"summary": "Integrate Queue managed schedules, prevent local overlap and post-return retries and preserve structured PostgreSQL audit decisions",
+					"symbols": [
+						"createManagedSyncTask",
+						"SyncDispatch",
+						"SyncOccurrence",
+						"ManagedSyncOptions",
+						"SyncEngine",
+						"createSyncEngine",
+						"scheduled",
+						"createPostgresCheckpointStore"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.5.1"
+		},
+		{
+			"changes": [
+				{
+					"kind": "changed",
 					"summary": "Breaking for 4.x polling consumers. Replace startSeq with a reviewed durable checkpoint before upgrading. Validate complete batches and hold uncertain delivery for verification",
 					"symbols": [
 						"createPollingChangeSource",

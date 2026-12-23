@@ -57,3 +57,68 @@ export type ScheduleDefinition = {
 export const defineSchedule = (
 	definition: ScheduleDefinition
 ): ScheduleDefinition => definition;
+
+export type SyncOccurrence = {
+	tenant: string;
+	id: string;
+	configuration: string;
+	generation: number;
+	key: string;
+	input: string;
+	due: number;
+	expires: number;
+};
+export type SyncDispatch = SyncOccurrence & {
+	signal: AbortSignal;
+	authorize: () => Promise<void>;
+};
+export type ManagedSyncOptions = {
+	tenant: string;
+	id: string;
+	configuration: string;
+	engine: import('./syncEngine').SyncEngine;
+	run: (
+		context: ScheduleContext & { occurrence: SyncDispatch }
+	) => Promise<void>;
+	lookup: (
+		o: SyncOccurrence
+	) => Promise<'complete' | 'unknown' | 'no-effect'>;
+};
+/** Queue owns admission and retry. Managed handlers never enter the local cron registry. */
+export function createManagedSyncTask(options: ManagedSyncOptions) {
+	const { tenant, id, configuration, engine, run, lookup } = options;
+	if (
+		!tenant?.trim() ||
+		!id?.trim() ||
+		!configuration?.trim() ||
+		typeof engine.runManagedSchedule !== 'function' ||
+		typeof run !== 'function' ||
+		typeof lookup !== 'function'
+	)
+		throw Error('Invalid managed Sync task');
+	function check(o: Omit<SyncOccurrence, 'input'>) {
+		if (
+			o.tenant !== tenant ||
+			o.id !== id ||
+			o.configuration !== configuration
+		)
+			throw Error('Wrong Sync schedule');
+	}
+	return Object.freeze({
+		prepare: async (slot: Omit<SyncOccurrence, 'input'>) => {
+			check(slot);
+			return configuration;
+		},
+		execute: async (o: SyncDispatch) => {
+			check(o);
+			if (o.input !== configuration) throw Error('Stale Sync input');
+			await o.authorize();
+			await engine.runManagedSchedule!(o, run);
+		},
+		lookup: async (o: SyncOccurrence) => {
+			check(o);
+			if (o.input !== configuration) throw Error('Stale Sync input');
+			return lookup(o);
+		}
+	});
+}

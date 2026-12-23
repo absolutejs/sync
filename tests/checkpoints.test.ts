@@ -185,7 +185,9 @@ test.skipIf(!process.env.ABS_SYNC_TEST_DATABASE_URL)(
 			expect((await cp.read()).accepted).toBe(1);
 			expect(
 				await db.unsafe(
-					'SELECT * FROM ' + schema + '.absolute_sync_reviews'
+					'SELECT * FROM ' +
+						schema +
+						".absolute_sync_reviews WHERE jsonb_typeof(decision)='object'"
 				)
 			).toHaveLength(3);
 		} finally {

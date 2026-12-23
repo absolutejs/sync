@@ -1105,3 +1105,24 @@ Retrying would write it twice.
 ## License
 
 Business Source License 1.1. Production use is free except offering it as a competing hosted reactive sync engine, realtime database, or live-collaboration backend (such as Convex, Liveblocks, Zero, Replicache, ElectricSQL, RxDB Cloud, or PowerSync); see the Additional Use Grant in [LICENSE](./LICENSE). Converts to Apache 2.0 on May 29, 2030.
+
+## Managed scheduling in 4.5.1
+
+Use `createManagedSyncTask({engine,tenant,id,configuration,run,lookup})` from
+`@absolutejs/sync/engine` as the task for Queue 0.14.1 createManagedScheduler.
+The interface is structural. Supply a tenant-bound engine with transactional
+writers. Handlers receive db, actions and occurrence. Bind external effects and
+lookup evidence to the exact occurrence key, await occurrence.authorize before
+effects and honor occurrence.signal. Queue owns retries and recovery.
+
+Stop local triggers, verify previous work and provision a reviewed baseline in
+Queue before enabling a managed task. Managed tasks stay out of the local cron
+registry. The local scheduled plugin and manual runSchedule prevent overlap only
+within one engine. A handler that throws before returning still requires
+idempotency for opt-in local retries. A lost acknowledgement after return stops
+the local retry loop. Rebuild the plugin when replacing registered definitions.
+
+PostgreSQL checkpoint audit writes now explicitly bind JSON as text before
+conversion. Inspect historical decision values with jsonb_typeof and preserve
+the original audit rows. Review any string-encoded decisions offline before
+using them as evidence.

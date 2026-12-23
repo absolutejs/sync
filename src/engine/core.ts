@@ -114,8 +114,14 @@ export type { TextIndexOptions } from './textIndex';
 export { createVectorIndex } from './vectorIndex';
 export type { VectorIndexOptions, VectorMetric } from './vectorIndex';
 
-export { defineSchedule } from './schedule';
-export type { ScheduleContext, ScheduleDefinition } from './schedule';
+export { createManagedSyncTask, defineSchedule } from './schedule';
+export type {
+	ScheduleContext,
+	ScheduleDefinition,
+	SyncOccurrence,
+	SyncDispatch,
+	ManagedSyncOptions
+} from './schedule';
 
 export {
 	defineSyncPack,

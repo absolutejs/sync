@@ -47,7 +47,11 @@ import { PackMissingDependencyError, PackTableConflictError } from './pack';
 import type { RegisteredPack, SyncPack } from './pack';
 import type { SearchCollectionDefinition, SearchIndex } from './search';
 import { SEARCH_SCORE_FIELD } from './search';
-import type { ScheduleDefinition } from './schedule';
+import type {
+	ScheduleDefinition,
+	SyncDispatch,
+	ManagedSyncOptions
+} from './schedule';
 import type {
 	CollectionKind,
 	EngineActivity,
@@ -257,6 +261,10 @@ export type SyncEngine = {
 	 * calls this on each cron fire; call it directly to trigger on demand.
 	 */
 	runSchedule: (name: string) => Promise<void>;
+	runManagedSchedule?: (
+		dispatch: SyncDispatch,
+		run: ManagedSyncOptions['run']
+	) => Promise<void>;
 	/** Registered schedules (name + cron pattern) — used by the `scheduled` plugin. */
 	listSchedules: () => ScheduleDefinition[];
 	/**
@@ -2798,6 +2806,126 @@ export const createSyncEngine = (
 		};
 	};
 
+	const runningSchedules = new Set<string>();
+	const executeSchedule = async (
+		name: string,
+		schedule?: ScheduleDefinition,
+		managed?: { dispatch: SyncDispatch; run: ManagedSyncOptions['run'] }
+	) => {
+		// A schedule reads unscoped and writes without permission checks (it's
+		// trusted server code); its writes emit as one live batch like a mutation.
+		let returned = false;
+		const runHandler = async (tx: unknown) => {
+			const { actions, buffered } = makeActions(tx, {}, false);
+			const db = makeReadHandle({}, new Set(), new Set(), [], false);
+			if (managed) {
+				const { dispatch, run } = managed;
+				const guard = async () => {
+					dispatch.signal.throwIfAborted();
+					await dispatch.authorize();
+					dispatch.signal.throwIfAborted();
+				};
+				await guard();
+				const guarded: typeof actions = {
+					now: actions.now,
+					insert: async <T>(table: string, data: unknown) => {
+						await guard();
+						return actions.insert<T>(table, data);
+					},
+					update: async <T>(table: string, data: unknown) => {
+						await guard();
+						return actions.update<T>(table, data);
+					},
+					delete: async (table, data) => {
+						await guard();
+						return actions.delete(table, data);
+					},
+					change: async (table, change) => {
+						await guard();
+						return actions.change(table, change);
+					}
+				};
+				await run({ db, actions: guarded, occurrence: dispatch });
+				await guard();
+			} else await schedule!.run({ actions, db });
+			returned = true;
+			return buffered;
+		};
+
+		const retry = schedule?.retry;
+		const maxAttempts = retry === undefined ? 1 : (retry.maxAttempts ?? 5);
+		const isRetryable = retry?.isRetryable ?? isSerializationFailure;
+		const computeDelay = retry?.backoff ?? exponentialBackoff();
+		const maxElapsedMs = retry?.maxElapsedMs ?? 30_000;
+		const startedAt = Date.now();
+
+		let lastError: unknown;
+		let attemptsMade = 0;
+		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+			attemptsMade = attempt;
+			if (schedule && schedules.get(name) !== schedule)
+				throw Error('Schedule changed before retry');
+			try {
+				const buffered =
+					runInTransaction !== undefined
+						? await runInTransaction((tx) => runHandler(tx))
+						: await runHandler(undefined);
+				await fanOut(`schedule:${name}`, buffered);
+				emitActivity({
+					type: 'schedule',
+					at: Date.now(),
+					name,
+					status: 'ok'
+				});
+				return;
+			} catch (error) {
+				lastError = error;
+				const elapsedMs = Date.now() - startedAt;
+				const canRetry =
+					!returned &&
+					attempt < maxAttempts &&
+					isRetryable(error) &&
+					elapsedMs < maxElapsedMs;
+				if (!canRetry) break;
+
+				const rawDelay = computeDelay(attempt);
+				const remaining = maxElapsedMs - elapsedMs;
+				if (remaining <= 0) break;
+				const delayMs = Math.max(0, Math.min(rawDelay, remaining));
+
+				emitActivity({
+					type: 'scheduleRetry',
+					at: Date.now(),
+					name,
+					attempt,
+					delayMs,
+					errorName: error instanceof Error ? error.name : 'Error',
+					errorMessage:
+						error instanceof Error ? error.message : String(error)
+				});
+				if (delayMs > 0) {
+					await new Promise((resolve) =>
+						setTimeout(resolve, delayMs)
+					);
+				}
+			}
+		}
+
+		emitActivity({
+			type: 'schedule',
+			at: Date.now(),
+			name,
+			status: 'error'
+		});
+		if (attemptsMade > 1) {
+			throw new RetriesExhaustedError(
+				attemptsMade,
+				Date.now() - startedAt,
+				lastError
+			);
+		}
+		throw lastError;
+	};
 	const engine: SyncEngine = {
 		register: (collection) => {
 			registry.set(collection.name, collection);
@@ -3669,93 +3797,18 @@ export const createSyncEngine = (
 
 		runSchedule: async (name) => {
 			const schedule = schedules.get(name);
-			if (schedule === undefined) {
-				throw new Error(`Unknown schedule "${name}"`);
+			if (!schedule) throw Error('Unknown schedule "' + name + '"');
+			if (runningSchedules.has(name))
+				throw Error('Schedule is already running');
+			runningSchedules.add(name);
+			try {
+				await executeSchedule(name, schedule);
+			} finally {
+				runningSchedules.delete(name);
 			}
-			// A schedule reads unscoped and writes without permission checks (it's
-			// trusted server code); its writes emit as one live batch like a mutation.
-			const runHandler = async (tx: unknown) => {
-				const { actions, buffered } = makeActions(tx, {}, false);
-				const db = makeReadHandle({}, new Set(), new Set(), [], false);
-				await schedule.run({ actions, db });
-				return buffered;
-			};
-
-			const retry = schedule.retry;
-			const maxAttempts =
-				retry === undefined ? 1 : (retry.maxAttempts ?? 5);
-			const isRetryable = retry?.isRetryable ?? isSerializationFailure;
-			const computeDelay = retry?.backoff ?? exponentialBackoff();
-			const maxElapsedMs = retry?.maxElapsedMs ?? 30_000;
-			const startedAt = Date.now();
-
-			let lastError: unknown;
-			let attemptsMade = 0;
-			for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-				attemptsMade = attempt;
-				try {
-					const buffered =
-						runInTransaction !== undefined
-							? await runInTransaction((tx) => runHandler(tx))
-							: await runHandler(undefined);
-					await fanOut(`schedule:${name}`, buffered);
-					emitActivity({
-						type: 'schedule',
-						at: Date.now(),
-						name,
-						status: 'ok'
-					});
-					return;
-				} catch (error) {
-					lastError = error;
-					const elapsedMs = Date.now() - startedAt;
-					const canRetry =
-						attempt < maxAttempts &&
-						isRetryable(error) &&
-						elapsedMs < maxElapsedMs;
-					if (!canRetry) break;
-
-					const rawDelay = computeDelay(attempt);
-					const remaining = maxElapsedMs - elapsedMs;
-					if (remaining <= 0) break;
-					const delayMs = Math.max(0, Math.min(rawDelay, remaining));
-
-					emitActivity({
-						type: 'scheduleRetry',
-						at: Date.now(),
-						name,
-						attempt,
-						delayMs,
-						errorName:
-							error instanceof Error ? error.name : 'Error',
-						errorMessage:
-							error instanceof Error
-								? error.message
-								: String(error)
-					});
-					if (delayMs > 0) {
-						await new Promise((resolve) =>
-							setTimeout(resolve, delayMs)
-						);
-					}
-				}
-			}
-
-			emitActivity({
-				type: 'schedule',
-				at: Date.now(),
-				name,
-				status: 'error'
-			});
-			if (attemptsMade > 1) {
-				throw new RetriesExhaustedError(
-					attemptsMade,
-					Date.now() - startedAt,
-					lastError
-				);
-			}
-			throw lastError;
 		},
+		runManagedSchedule: async (dispatch, run) =>
+			executeSchedule(dispatch.id, undefined, { dispatch, run }),
 
 		registerPack: (pack) => {
 			for (const table of pack.ownsTables) {

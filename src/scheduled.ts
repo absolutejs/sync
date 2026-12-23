@@ -25,14 +25,21 @@ export const scheduled = ({
 	prefix = 'sync',
 	onError
 }: ScheduledOptions) => {
-	const run = (name: string) => () => {
-		void engine.runSchedule(name).catch((error) => {
-			if (onError === undefined) {
-				throw error;
-			}
-			onError(name, error);
-		});
-	};
+	const run =
+		(
+			name: string,
+			definition: ReturnType<SyncEngine['listSchedules']>[number]
+		) =>
+		() => {
+			if (!engine.listSchedules().includes(definition)) return;
+			void engine.runSchedule(name).catch((error) => {
+				if (onError === undefined) {
+					console.error('Scheduled Sync handler failed');
+					return;
+				}
+				onError(name, error);
+			});
+		};
 
 	// `.use` registers the cron job on this instance (mutating), so a loop builds
 	// one plugin carrying every schedule's cron trigger.
@@ -42,7 +49,7 @@ export const scheduled = ({
 			cron({
 				name: `${prefix}:${schedule.name}`,
 				pattern: schedule.pattern,
-				run: run(schedule.name)
+				run: run(schedule.name, schedule)
 			})
 		);
 	}

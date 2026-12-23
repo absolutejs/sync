@@ -337,7 +337,7 @@ export function createPostgresCheckpointStore(options: {
 			const rows = await query(
 				'WITH changed AS (' +
 					mutation +
-					' RETURNING identity,revision) INSERT INTO absolute_sync_reviews(identity,revision,decision) SELECT identity,revision,$4::jsonb FROM changed RETURNING revision',
+					' RETURNING identity,revision) INSERT INTO absolute_sync_reviews(identity,revision,decision) SELECT identity,revision,$4::text::jsonb FROM changed RETURNING revision',
 				[key, String(expected), sealed, JSON.stringify(decision)]
 			);
 			return (
