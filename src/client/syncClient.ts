@@ -1,4 +1,5 @@
 import {
+	SyncPolicyUnavailable,
 	claimSyncOperation,
 	holdSyncOperation,
 	requireSession,
@@ -829,6 +830,30 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 		socket?.send(payload as string);
 	};
 
+	const scheduleReconnect = () => {
+		if (closed || reconnectMs <= 0 || reconnectTimer !== undefined) return;
+		reconnectTimer = setTimeout(connect, reconnectBackoff.nextDelay());
+	};
+
+	// Preserve only the existing read lease. Never retry the failed operation.
+	const policyFailure = (error: unknown, ws: typeof socket) => {
+		if (closed) return;
+		if (!(error instanceof SyncPolicyUnavailable) || !session?.valid())
+			return close();
+		if (socket !== ws) return;
+		if (ws) {
+			socket = undefined;
+			connected = false;
+			try {
+				ws.close();
+			} catch {}
+		}
+		if (!closed) {
+			updateStatus({ connection: 'offline' });
+			scheduleReconnect();
+		}
+	};
+
 	const sendSubscribe = (entry: Entry) => {
 		if (!session) return emitSubscribe(entry);
 		const ws = socket;
@@ -838,7 +863,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 				if (socket === ws && connected && !entry.closed && !closed)
 					emitSubscribe(entry);
 			})
-			.catch(() => close());
+			.catch((error) => policyFailure(error, ws));
 	};
 	const emitSubscribe = (entry: Entry) => {
 		// 1.18.0: prefer the opaque cursor (cross-instance resume) when
@@ -1120,6 +1145,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 
 	let opening = false;
 	const connect = () => {
+		reconnectTimer = undefined;
 		if (!session) return openSocket();
 		if (opening || closed) return;
 		opening = true;
@@ -1136,7 +1162,10 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 				opening = false;
 				openSocket();
 			})
-			.catch(() => close());
+			.catch((error) => {
+				opening = false;
+				policyFailure(error, undefined);
+			});
 	};
 	const openSocket = () => {
 		if (closed) {
@@ -1191,6 +1220,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 				.then(() => session?.check('connect'))
 				.then(sendInitialFrames)
 				.catch((error) => {
+					if (session) return policyFailure(error, ws);
 					reportStorageError(error);
 					ws.close();
 				});
@@ -1294,7 +1324,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 								}
 								applyFrame(frame);
 							})
-							.catch(() => close());
+							.catch((error) => policyFailure(error, ws));
 						return;
 					}
 					applyFrame(decoded as ServerFrame);
@@ -1328,9 +1358,7 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 				connect();
 				return;
 			}
-			if (reconnectMs <= 0) return;
-			const delay = reconnectBackoff.nextDelay();
-			reconnectTimer = setTimeout(connect, delay);
+			scheduleReconnect();
 		};
 	};
 

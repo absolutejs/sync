@@ -6,6 +6,21 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Let foreground clients retain verified cached rows during a temporary policy outage until the original read lease expires. Return unavailable explicitly to pause connections. Writes and background requests still require live approval.",
+					"symbols": [
+						"SyncSessionOptions",
+						"openSyncSession",
+						"createSyncClient"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.7.2"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "Separate mobile wire types from server declarations so strict TypeScript clients can build without Elysia.",
 					"symbols": [
 						"ServerFrame",
