@@ -445,3 +445,87 @@ test('offline lease expiry clears a cached handle', async () => {
 	expect(h.get().data).toEqual([]);
 	expect(c.status().connection).toBe('closed');
 });
+
+async function leasedClient(readUntil = Date.now() + 60000) {
+	const policy: { current: boolean | 'unavailable' } = {
+		current: 'unavailable'
+	};
+	const s = await openSyncSession({
+		...opts(createMemorySyncLocalStore()),
+		synthetic: true,
+		readUntil,
+		verify: (_, action) => (action === 'read' ? true : policy.current)
+	});
+	await s.store.transaction(namespace, 'readwrite', (tx) =>
+		tx.putCollection('a', {
+			collection: 'a',
+			version: 1,
+			rows: [{ id: 1 }]
+		})
+	);
+	const start = Socket.sockets.length;
+	const client = createSyncClient({
+		url: 'offline',
+		durable: wiring(s),
+		webSocketImpl: Socket as never,
+		reconnectMs: 10
+	});
+	const h = client.collection({ collection: 'a' });
+	await wait(
+		() =>
+			h.get().data.length === 1 &&
+			client.status().connection === 'offline'
+	);
+	expect(Socket.sockets.length).toBe(start);
+	return { s, client, h, policy, start };
+}
+test('temporary policy outage retains leased rows only and reconnects after live approval', async () => {
+	const { s, client, h, policy, start } = await leasedClient();
+	try {
+		await expect(h.mutate({ name: 'write', args: {} })).rejects.toThrow();
+		await expect(
+			run(s, async () => {
+				throw Error('unexpected request');
+			})
+		).rejects.toThrow('policy unavailable');
+		expect(
+			await s.store.transaction(namespace, 'readonly', (tx) =>
+				tx.listMutations()
+			)
+		).toHaveLength(0);
+		policy.current = true;
+		await wait(() => Socket.sockets.length === start + 1);
+		const ws = Socket.sockets.at(-1)!;
+		ws.onopen();
+		await wait(() => ws.sent.length === 1);
+		policy.current = 'unavailable';
+		ws.onmessage({
+			data: JSON.stringify({
+				type: 'snapshot',
+				sessionKey: s.key,
+				id: 'c0',
+				rows: [{ id: 2 }]
+			})
+		});
+		await wait(() => client.status().connection === 'offline');
+		expect(h.get().data).toEqual([{ id: 1 }]);
+		policy.current = false;
+		await wait(() => client.status().connection === 'closed');
+		expect(h.get().data).toEqual([]);
+		expect(Socket.sockets.length).toBe(start + 1);
+	} finally {
+		s.close();
+	}
+});
+test('an outage cannot renew the offline lease or reopen an expired client', async () => {
+	const { s, h, client, policy, start } = await leasedClient(
+		Date.now() + 130
+	);
+	await wait(() => s.signal.aborted);
+	policy.current = true;
+	client.reconnect();
+	await Bun.sleep(30);
+	expect(client.status().connection).toBe('closed');
+	expect(h.get().data).toEqual([]);
+	expect(Socket.sockets.length).toBe(start);
+});

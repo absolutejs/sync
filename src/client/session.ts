@@ -23,12 +23,15 @@ export const syncSessionKey = (identity: SyncIdentity) => {
 		throw Error('Invalid Sync identity');
 	return JSON.stringify(parts);
 };
+// Private to the client entry point. Only an explicit host verdict can pause IO.
+export class SyncPolicyUnavailable extends Error {}
 export type SyncSessionOptions = {
 	namespace: string;
 	store: SyncLocalStore;
 	identity: SyncIdentity;
 	readUntil: number;
-	/** Verify a host-issued offline lease or current server permission. */
+	/** Return 'unavailable' only for a temporary policy outage. This never
+	 * authorizes an operation. A verified foreground read lease may survive. */
 	verify: (
 		identity: SyncIdentity,
 		action: 'read' | 'connect' | 'enqueue' | 'dispatch' | 'commit',
@@ -36,7 +39,7 @@ export type SyncSessionOptions = {
 		operation?: Readonly<
 			Pick<LocalMutationRecord, 'operationId' | 'name' | 'args'>
 		>
-	) => boolean | Promise<boolean>;
+	) => boolean | 'unavailable' | Promise<boolean | 'unavailable'>;
 	signal: AbortSignal;
 	retry?: 'review' | 'durable-receipts';
 	synthetic?: true;
@@ -221,22 +224,22 @@ export async function openSyncSession(
 		row?: LocalMutationRecord
 	) => {
 		assert();
-		if (
-			(await verify(
-				identity,
-				action,
-				readUntil,
-				row
-					? structuredClone({
-							operationId: row.operationId,
-							name: row.name,
-							args: row.args
-						})
-					: undefined
-			)) !== true
-		)
-			throw denied();
+		const verdict = await verify(
+			identity,
+			action,
+			readUntil,
+			row
+				? structuredClone({
+						operationId: row.operationId,
+						name: row.name,
+						args: row.args
+					})
+				: undefined
+		);
 		assert();
+		if (verdict === 'unavailable')
+			throw new SyncPolicyUnavailable('Sync policy unavailable');
+		if (verdict !== true) throw denied();
 	};
 	await check('read');
 	await raw.transaction(namespace, 'readwrite', async (tx) => {

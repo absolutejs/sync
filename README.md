@@ -1137,7 +1137,7 @@ Call `engine.invalidateReactivePermissions(collection)` on permission changes on
 
 ### Offline and mobile cutover for 4.7.0
 
-This is an intentional breaking change in 4.x. Upgrade the server first on a separate managed endpoint. Keep older clients pinned until their call sites and background workers are migrated. The current AbsoluteJS mobile generators use the earlier namespace-only contract.
+This is an intentional breaking change in 4.x. Upgrade the server first on a separate managed endpoint. Keep older clients pinned until their call sites and background workers are migrated. AbsoluteJS beta.607 added managed mobile generators. Older namespace-only clients require migration.
 
 1. Stop all former app versions, service workers and native senders. Disable old delivery routes. Back up the local database under host protection. Inventory **every** former namespace using the previous schema and policy so no pending record is hidden by a migration or retention rule.
 2. Open each old store with protection enabled. Call `quarantineSyncNamespace({store, namespace, review:{operator, reason, evidence, stopped:true}})` offline. It clears snapshots, seals pending writes as held dead letters and marks the namespace closed. Verify the inventory before removing backups. Never mount historical data under a fresh identity.
@@ -1155,6 +1155,8 @@ const client = createSyncClient({url, durable, socketTicket})
 // Background workers open the same verified session independently.
 await runHeadlessSync({...durable, endpoint, headers})
 ```
+
+In 4.7.2, return `'unavailable'` from `verify` only for a confirmed temporary policy outage. The foreground client pauses on connection or incoming frame checks and retries permission with reconnect backoff. Set `reconnectMs: 0` to require manual reconnect. Cached views remain readable only through the original verified deadline. The initial read still requires explicit approval. Writes and background requests cannot proceed on an unavailable verdict. Return `false` for denials and malformed responses. Abort the host signal on revocation.
 
 Use the default review mode unless the server atomically deduplicates identical operations and keeps receipts for the full retry lifetime. A 60-second claim coordinates workers. A lost reply permits only an exact retry under durable receipt policy. Without that guarantee an expired claim is held for review. Do not perform independent external side effects inside a retried database transaction. Use an outbox for those effects. Standalone clients reject uncertain sends. Cache keys must identify exactly one collection and parameter set.
 
