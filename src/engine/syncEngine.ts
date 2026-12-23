@@ -178,6 +178,7 @@ export type SubscribeArgs<T, P, Ctx> = {
 	 * cross-instance resume cursor as of this diff. Callers that ignore
 	 * the 3rd arg keep working unchanged.
 	 */
+	onReactiveEnd?: (version: number, cursor: string) => void;
 	onDiff: (diff: ViewDiff<T>, version: number, cursor?: string) => void;
 	/**
 	 * Resume from a point the client already applied. When the change log still
@@ -339,6 +340,7 @@ export type SyncEngine = {
 	 * it re-runs and re-pushes whenever any table it read changes — no `match`, no
 	 * operator graph, no manual change emission.
 	 */
+	invalidateReactivePermissions: (collection?: string) => void;
 	registerReactive: <T, P = void, Ctx = CollectionContext>(
 		query: ReactiveQueryDefinition<T, P, Ctx>
 	) => void;
@@ -668,12 +670,11 @@ type ActiveSubscription =
 				readKeys: Set<string>;
 				rangeDeps: RangeDep[];
 			}>;
-			/**
-			 * Stable key over `(collection, params, ctx)`. Subscriptions sharing
-			 * the same key are equivalent on the read side, so a single rerun
-			 * per change batch can serve all of them (see `reactivePairs`).
-			 */
-			rerunKey: string;
+			rerunKey?: string;
+			check: () => Promise<boolean>;
+			end: () => void;
+			generation: number;
+			busy: boolean;
 			/** Current result set, keyed (diffed against the next re-run). */
 			current: Map<RowKey, unknown>;
 			/** Full-table dependencies (from `db.all`). */
@@ -975,11 +976,7 @@ export type SyncEngineOptions = {
 	 */
 	schemas?: SchemaDefinition;
 	/**
-	 * Cross-client cache for reactive query results, keyed by
-	 * `(collection, params, ctx)` — equivalent subscribers reuse a single
-	 * cached snapshot on initial subscribe instead of each re-running the
-	 * query body. Per-batch dedup (already in `reactivePairs` since 1.1) is
-	 * unchanged; this adds *cross-batch* sharing.
+	 * Shared snapshots require explicit host approval via accessScope.
 	 *
 	 * Entries are invalidated when a write overlaps their read set (same
 	 * `isReactiveAffected` check live subscriptions use), and bounded by an
@@ -987,6 +984,7 @@ export type SyncEngineOptions = {
 	 *
 	 * Defaults: `{ max: 256, ttlMs: 60_000 }`. Pass `{ max: 0 }` to disable.
 	 */
+	reactiveRecheckMs?: number;
 	reactiveCache?: {
 		max?: number;
 		ttlMs?: number;
@@ -1139,59 +1137,58 @@ const shallowEqual = (a: unknown, b: unknown): boolean => {
 	);
 };
 
-/**
- * Per-object stable identifier — paired with {@link stableSubKey} so two
- * subscriptions that share the same `(collection, params, ctx)` get the same
- * key and have their reactive rerun deduplicated within a change batch (the
- * fan-out fix in {@link reactivePairs}). Falls back to an incrementing id
- * stored on a WeakMap for values JSON can't represent (functions, classes,
- * cyclic structures), so identity-equal ctxs still share a key while
- * different-identity ones don't accidentally merge.
- */
-const subKeyIds = new WeakMap<object, string>();
-let subKeyCounter = 0;
-const stableValueKey = (value: unknown): string => {
-	if (value === undefined) return 'u';
-	if (value === null) return 'n';
-	const tag = typeof value;
-	if (tag === 'string') return `s:${value as string}`;
-	if (tag === 'number' || tag === 'boolean' || tag === 'bigint') {
-		return `${tag[0]}:${String(value)}`;
-	}
-	if (tag !== 'object') return `${tag[0]}:fn`;
-	try {
-		// Stable ordering: sort keys before serialising so { a, b } and { b, a }
-		// produce the same string. JSON.stringify with a replacer keeps it tight.
-		return `o:${JSON.stringify(value, (_k, v): unknown => {
-			if (v === null || typeof v !== 'object' || Array.isArray(v))
-				return v;
-			const record = v as Record<string, unknown>;
-			const sorted: Record<string, unknown> = {};
-			for (const key of Object.keys(record).sort()) {
-				sorted[key] = record[key];
+// Reject lossy keys instead of aliasing omitted fields, sparse arrays or class instances.
+const exactParams = (value: unknown): string => {
+	if (value === undefined) return 'void';
+	const seen = new Set<object>();
+	const check = (v: unknown): void => {
+		if (
+			v === null ||
+			typeof v === 'string' ||
+			typeof v === 'boolean' ||
+			(typeof v === 'number' && Number.isFinite(v) && !Object.is(v, -0))
+		)
+			return;
+		if (typeof v === 'object' && !seen.has(v)) {
+			seen.add(v);
+			const array = Array.isArray(v);
+			const keys = Object.keys(v);
+			if (
+				Object.getPrototypeOf(v) ===
+					(array ? Array.prototype : Object.prototype) &&
+				Reflect.ownKeys(v).length === keys.length + (array ? 1 : 0) &&
+				(!array || keys.length === v.length)
+			) {
+				for (const [i, k] of keys.entries()) {
+					const d = Object.getOwnPropertyDescriptor(v, k)!;
+					if (!('value' in d) || (array && k !== String(i)))
+						throw Error('Invalid reactive parameters');
+					check(d.value);
+				}
+				return;
 			}
-
-			return sorted;
-		})}`;
-	} catch {
-		// Cyclic or unserializable — fall back to per-object identity.
-		const obj = value as object;
-		let id = subKeyIds.get(obj);
-		if (id === undefined) {
-			subKeyCounter += 1;
-			id = `i${subKeyCounter}`;
-			subKeyIds.set(obj, id);
 		}
-
-		return `i:${id}`;
+		throw Error('Invalid reactive parameters');
+	};
+	check(value);
+	return JSON.stringify(value);
+};
+const boundedAccess = async <T>(
+	check: () => Promise<T>,
+	ms: number
+): Promise<T> => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			check(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(Error('Access timeout')), ms);
+			})
+		]);
+	} finally {
+		clearTimeout(timer);
 	}
 };
-
-const stableSubKey = (
-	collection: string,
-	params: unknown,
-	ctx: unknown
-): string => `${collection}|${stableValueKey(params)}|${stableValueKey(ctx)}`;
 
 /** Shallow-equal ignoring the search score field — used to suppress re-emitting
  * a search result whose only change is BM25 score drift as the corpus grows. */
@@ -1453,15 +1450,21 @@ export const createSyncEngine = (
 		}
 	};
 
-	// Cross-client reactive query cache (1.3+). Keyed by stableSubKey, holds
-	// the result + read set so a fresh subscribe with the same key reuses the
-	// rerun instead of hitting the DB again. Per-batch dedup (since 1.1) is
-	// already in `reactivePairs`; this lifts the sharing across batches.
-	//
-	// Entries are invalidated when a write overlaps the cached read set (same
-	// `isReactiveAffected` check live subs use). LRU-bounded; optional TTL.
+	// Only explicitly shared snapshots enter this cache.
 	const reactiveCacheMax = options.reactiveCache?.max ?? 256;
 	const reactiveCacheTtlMs = options.reactiveCache?.ttlMs ?? 60_000;
+	const recheckMs = options.reactiveRecheckMs ?? 30000;
+	if (
+		!Number.isSafeInteger(recheckMs) ||
+		recheckMs < 10 ||
+		recheckMs > 60000 ||
+		!Number.isSafeInteger(reactiveCacheMax) ||
+		reactiveCacheMax < 0 ||
+		!Number.isSafeInteger(reactiveCacheTtlMs) ||
+		reactiveCacheTtlMs < 0
+	)
+		throw Error('Invalid reactive limits');
+	let permissionEpoch = 0;
 	type CachedRerun = {
 		rerunKey: string;
 		rows: unknown[];
@@ -1480,7 +1483,7 @@ export const createSyncEngine = (
 	const readCacheEntry = (key: string): CachedRerun | undefined => {
 		if (reactiveCacheMax <= 0) return undefined;
 		const entry = cachedReruns.get(key);
-		if (entry === undefined) return undefined;
+		if (entry === undefined || entry.version !== version) return undefined;
 		if (reactiveCacheTtlMs > 0 && entry.expiresAt < Date.now()) {
 			cachedReruns.delete(key);
 
@@ -1787,7 +1790,7 @@ export const createSyncEngine = (
 				);
 				const rule = ruleFor(table);
 				return (
-					rule ? rows.filter((row) => rule(ctx, row)) : rows
+					rule ? rows.filter((row) => rule(ctx, row) === true) : rows
 				) as never[];
 			},
 			get: async (table, key) => {
@@ -1808,7 +1811,7 @@ export const createSyncEngine = (
 				const rule = ruleFor(table);
 				// A row the caller can't read reads as absent.
 				return (
-					rule && row !== undefined && !rule(ctx, row)
+					rule && row !== undefined && rule(ctx, row) !== true
 						? undefined
 						: row
 				) as never;
@@ -1821,8 +1824,8 @@ export const createSyncEngine = (
 				const effective = (
 					rule
 						? (row: unknown) =>
-								(predicate as (r: unknown) => boolean)(row) &&
-								rule(ctx, row)
+								rule(ctx, row) === true &&
+								(predicate as (r: unknown) => boolean)(row)
 						: (predicate as (row: unknown) => boolean)
 				) as (row: unknown) => boolean;
 				const matched = [...(await reader.all(ctx))]
@@ -2054,7 +2057,13 @@ export const createSyncEngine = (
 	const inRange = (dep: RangeDep, change: ReactiveChange): boolean =>
 		dep.table === change.table &&
 		((change.key !== undefined && dep.keys.has(change.key)) ||
-			dep.predicate(change.row));
+			(() => {
+				try {
+					return dep.predicate(change.row);
+				} catch {
+					return true;
+				}
+			})());
 
 	/** Does any change in the batch overlap this read set? Used for both live
 	 * sub invalidation and cross-client cache invalidation. */
@@ -2097,63 +2106,92 @@ export const createSyncEngine = (
 		}
 	};
 
+	type Snapshot = Awaited<ReturnType<ReactiveSub['rerun']>>;
+	const cacheSnapshot = (key: string | undefined, data: Snapshot) => {
+		if (key !== undefined)
+			writeCacheEntry({
+				...data,
+				rows: structuredClone(data.rows),
+				rerunKey: key,
+				version,
+				expiresAt: Date.now() + reactiveCacheTtlMs
+			});
+	};
+	// An overlapping commit supersedes any in-flight read, even when the new
+	// dependencies of that read aren't known yet.
+	const pendingSnapshots = new WeakMap<
+		ViewDiff<unknown>,
+		{ data: Snapshot; generation: number }
+	>();
 	const reactivePairs = async (
 		changes: ReactiveChange[]
 	): Promise<[ActiveSubscription, ViewDiff<unknown>][]> => {
-		// Drop now-stale cache entries before reruns — otherwise a fresh
-		// subscriber landing during the batch could read the OLD value.
 		invalidateCacheForChanges(changes);
-
+		const at = version;
+		const work = [...reactiveSubs]
+			.filter((sub) => sub.busy || isReactiveAffected(sub, changes))
+			.map((sub) => {
+				sub.busy = true;
+				return { sub, generation: ++sub.generation };
+			});
+		const shared = new Map<string, Promise<Snapshot>>();
 		const pairs: [ActiveSubscription, ViewDiff<unknown>][] = [];
-		// Dedupe: subscriptions sharing the same `(collection, params, ctx)`
-		// only need ONE rerun per change batch. With 1000 subs on the same
-		// query, this drops per-change CPU from O(N) reruns to O(1) — every
-		// sub then diffs the shared result against its own `current` and
-		// receives its own per-sub frame (which the transport still writes
-		// per-WS, see #22 batch-frame fan-out for the next step).
-		const sharedRuns = new Map<
-			string,
-			Promise<Awaited<ReturnType<ReactiveSub['rerun']>>>
-		>();
-		for (const sub of reactiveSubs) {
-			if (!isReactiveAffected(sub, changes)) {
-				continue;
-			}
-			let runPromise = sharedRuns.get(sub.rerunKey);
-			if (runPromise === undefined) {
-				runPromise = sub.rerun();
-				sharedRuns.set(sub.rerunKey, runPromise);
-			}
-			const { rows, readTables, readKeys, rangeDeps } = await runPromise;
-			sub.readTables = readTables;
-			sub.readKeys = readKeys;
-			sub.rangeDeps = rangeDeps;
-			const diff = diffRerun(sub, rows);
-			if (!isEmptyViewDiff(diff)) {
-				pairs.push([sub, diff]);
-			}
-		}
-		// Refresh cache entries with the freshly-computed rows so subsequent
-		// subscribers reuse them without hitting the DB.
-		for (const [key, runPromise] of sharedRuns) {
-			runPromise
-				.then(({ rows, readTables, readKeys, rangeDeps }) => {
-					writeCacheEntry({
-						expiresAt: Date.now() + reactiveCacheTtlMs,
-						rangeDeps,
-						readKeys,
-						readTables,
-						rerunKey: key,
-						rows,
-						version
-					});
-				})
-				.catch(() => {
-					// rerun threw — leave cache as-is (already invalidated above)
-				});
-		}
-
+		await Promise.all(
+			work.map(async ({ sub, generation }) => {
+				try {
+					if (!(await sub.check())) return sub.end();
+					if (!reactiveSubs.has(sub) || generation !== sub.generation)
+						return;
+					const key = sub.rerunKey;
+					const run =
+						(key === undefined ? undefined : shared.get(key)) ??
+						sub.rerun();
+					if (key !== undefined) shared.set(key, run);
+					const data = await run;
+					if (!reactiveSubs.has(sub) || generation !== sub.generation)
+						return;
+					if (at === version) cacheSnapshot(key, data);
+					const diff = diffRerun(
+						{ key: sub.key, current: sub.current },
+						data.rows
+					);
+					pendingSnapshots.set(diff, { data, generation });
+					pairs.push([sub, diff]);
+				} catch {
+					sub.end();
+				}
+			})
+		);
 		return pairs;
+	};
+	const emitReactive = async (
+		sub: ReactiveSub,
+		diff: ViewDiff<unknown>,
+		v: number,
+		cursor: string
+	) => {
+		const pending = pendingSnapshots.get(diff);
+		if (
+			!pending ||
+			pending.generation !== sub.generation ||
+			!reactiveSubs.has(sub)
+		)
+			return;
+		try {
+			if (!(await sub.check())) return sub.end();
+			if (!reactiveSubs.has(sub) || pending.generation !== sub.generation)
+				return;
+			const { data } = pending;
+			sub.busy = false;
+			sub.readTables = data.readTables;
+			sub.readKeys = data.readKeys;
+			sub.rangeDeps = data.rangeDeps;
+			sub.current = new Map(data.rows.map((row) => [sub.key(row), row]));
+			if (!isEmptyViewDiff(diff))
+				sub.onDiff(structuredClone(diff), v, cursor);
+		} catch {
+			sub.end();
+		}
 	};
 
 	/** Lazily build + hydrate a search collection's shared index (once). */
@@ -2310,7 +2348,14 @@ export const createSyncEngine = (
 		emissions.push(...searchPairs([{ table, change }]));
 		const cursorForBatch = currentCursor();
 		for (const [subscription, diff] of emissions) {
-			subscription.onDiff(diff, changeVersion, cursorForBatch);
+			if (subscription.kind === 'reactive')
+				await emitReactive(
+					subscription,
+					diff,
+					changeVersion,
+					cursorForBatch
+				);
+			else subscription.onDiff(diff, changeVersion, cursorForBatch);
 		}
 		if (shouldBroadcast) {
 			broadcast([{ table, change }], changeVersion);
@@ -2420,7 +2465,14 @@ export const createSyncEngine = (
 		emissions.push(...searchPairs(changes));
 		const cursorForBatch = currentCursor();
 		for (const [subscription, diff] of emissions) {
-			subscription.onDiff(diff, batchVersion, cursorForBatch);
+			if (subscription.kind === 'reactive')
+				await emitReactive(
+					subscription,
+					diff,
+					batchVersion,
+					cursorForBatch
+				);
+			else subscription.onDiff(diff, batchVersion, cursorForBatch);
 		}
 		if (shouldBroadcast) {
 			broadcast(changes, batchVersion);
@@ -2666,80 +2718,155 @@ export const createSyncEngine = (
 		params: unknown,
 		ctx: unknown,
 		onDiff: OnDiff,
-		set: Set<ActiveSubscription>
+		set: Set<ActiveSubscription>,
+		onEnd: () => void
 	): Promise<Subscription<unknown>> => {
-		if (definition.authorize !== undefined) {
-			const allowed = await definition.authorize(params, ctx);
-			if (!allowed) {
-				throw new UnauthorizedError(
-					`subscribe to collection "${collection}"`
-				);
+		const epoch = permissionEpoch;
+		const encoded = exactParams(params);
+		const args = () =>
+			encoded === 'void' ? undefined : JSON.parse(encoded);
+		const denied = () =>
+			new UnauthorizedError('subscribe to collection ' + collection);
+		const access = () =>
+			boundedAccess(
+				async () => {
+					if (
+						definition.authorize &&
+						(await definition.authorize(args(), ctx)) !== true
+					)
+						throw denied();
+					if (!definition.accessScope) return '';
+					const a = await definition.accessScope(args(), ctx);
+					if (
+						typeof a.scope !== 'string' ||
+						!a.scope.trim() ||
+						typeof a.permissionRevision !== 'string' ||
+						!a.permissionRevision.trim()
+					)
+						throw denied();
+					return JSON.stringify([
+						a.share === true,
+						a.scope,
+						a.permissionRevision
+					]);
+				},
+				Math.min(recheckMs, 5000)
+			);
+		const binding = await access().catch(() => {
+			throw denied();
+		});
+		const check = async () => {
+			try {
+				return (await access()) === binding;
+			} catch {
+				return false;
 			}
-		}
-		// Each run gets a fresh read set; the handle records tables + row keys read.
+		};
+		const rerunKey =
+			binding && JSON.parse(binding)[0]
+				? JSON.stringify([collection, encoded, binding])
+				: undefined;
 		const rerun = async () => {
-			const readTables = new Set<string>();
-			const readKeys = new Set<string>();
-			const rangeDeps: RangeDep[] = [];
+			const readTables = new Set<string>(),
+				readKeys = new Set<string>(),
+				rangeDeps: RangeDep[] = [];
 			const db = makeReadHandle(ctx, readTables, readKeys, rangeDeps);
-			const rows = [...(await definition.run({ ctx, db, params }))];
-			return { rangeDeps, readKeys, readTables, rows };
+			const [share, scope, permissionRevision] = binding
+				? JSON.parse(binding)
+				: [];
+			const rows = structuredClone([
+				...(await definition.run({
+					ctx,
+					db,
+					params: args(),
+					access: binding
+						? { share, scope, permissionRevision }
+						: undefined
+				}))
+			]);
+			// Shared entries must not retain another subscriber's predicate closure.
+			if (rerunKey) {
+				for (const dep of rangeDeps) readTables.add(dep.table);
+				rangeDeps.length = 0;
+			}
+			return { rows, readTables, readKeys, rangeDeps };
 		};
-		const rerunKey = stableSubKey(collection, params, ctx);
-		// Cross-client cache hit (1.3+): a previous subscriber with the same
-		// (collection, params, ctx) ran the query body recently and its
-		// result is still valid (no overlapping write since). Reuse it
-		// instead of hitting the DB again. Cache misses fall through to
-		// `rerun()` and populate the cache for the next subscriber.
-		const cached = readCacheEntry(rerunKey);
-		const first =
-			cached !== undefined
-				? {
-						rangeDeps: cached.rangeDeps,
-						readKeys: cached.readKeys,
-						readTables: cached.readTables,
-						rows: cached.rows
-					}
-				: await rerun();
-		if (cached === undefined) {
-			writeCacheEntry({
-				expiresAt: Date.now() + reactiveCacheTtlMs,
-				rangeDeps: first.rangeDeps,
-				readKeys: first.readKeys,
-				readTables: first.readTables,
-				rerunKey,
-				rows: first.rows,
-				version
-			});
-		}
-		const current = new Map<RowKey, unknown>();
-		for (const row of first.rows) {
-			current.set(definition.key(row), row);
-		}
-		const atVersion = version;
-		const subscription: ReactiveSub = {
-			kind: 'reactive',
-			collection,
-			key: definition.key,
-			rerun,
-			rerunKey,
-			current,
-			readTables: first.readTables,
-			readKeys: first.readKeys,
-			rangeDeps: first.rangeDeps,
-			onDiff
-		};
-		set.add(subscription);
-		reactiveSubs.add(subscription);
-		return {
-			initial: first.rows,
-			cursor: currentCursor(),
-			version: atVersion,
-			unsubscribe: () => {
+		for (let attempt = 0; attempt < 4; attempt++) {
+			if (epoch !== permissionEpoch || (attempt > 0 && !(await check())))
+				throw denied();
+			const at = version;
+			const cached = rerunKey ? readCacheEntry(rerunKey) : undefined;
+			const first = cached ?? (await rerun());
+			if (!(await check()) || epoch !== permissionEpoch) throw denied();
+			if (at !== version) continue;
+			if (!cached) cacheSnapshot(rerunKey, first);
+			const current = new Map<RowKey, unknown>();
+			for (const row of first.rows) current.set(definition.key(row), row);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const unsubscribe = () => {
+				clearTimeout(timer);
 				set.delete(subscription);
 				reactiveSubs.delete(subscription);
-			}
-		};
+			};
+			const end = () => {
+				if (!reactiveSubs.has(subscription)) return;
+				if (rerunKey) cachedReruns.delete(rerunKey);
+				unsubscribe();
+				try {
+					onEnd();
+				} catch {
+					/* detached */
+				}
+				const removed = [...subscription.current.values()];
+				subscription.current.clear();
+				try {
+					onDiff(
+						{
+							added: [],
+							changed: [],
+							removed: structuredClone(removed)
+						},
+						version,
+						currentCursor()
+					);
+				} catch {
+					/* detached */
+				}
+			};
+			const subscription: ReactiveSub = {
+				kind: 'reactive',
+				collection,
+				key: definition.key,
+				rerun,
+				rerunKey,
+				current,
+				readTables: first.readTables,
+				readKeys: first.readKeys,
+				rangeDeps: first.rangeDeps,
+				onDiff,
+				check,
+				end,
+				generation: 0,
+				busy: false
+			};
+			const schedule = () => {
+				timer = setTimeout(async () => {
+					if (!(await check())) end();
+					else if (reactiveSubs.has(subscription)) schedule();
+				}, recheckMs);
+				timer.unref();
+			};
+			set.add(subscription);
+			reactiveSubs.add(subscription);
+			schedule();
+			return {
+				initial: structuredClone(first.rows),
+				cursor: currentCursor(),
+				version,
+				unsubscribe
+			};
+		}
+		throw Error('Reactive snapshot changed during subscription');
 	};
 
 	const subscribeSearch = async (
@@ -2957,6 +3084,7 @@ export const createSyncEngine = (
 			collection,
 			params,
 			ctx,
+			onReactiveEnd,
 			onDiff,
 			since,
 			signal
@@ -3054,6 +3182,7 @@ export const createSyncEngine = (
 						return wrapReturn(graphed) as Subscription<never>;
 					}
 					if (registeredKind === 'reactive') {
+						let stop: (() => void) | undefined;
 						const reactived = await subscribeReactive(
 							collection,
 							registered as ReactiveQueryDefinition<
@@ -3064,9 +3193,16 @@ export const createSyncEngine = (
 							params,
 							ctx,
 							typedOnDiff,
-							subscribeSet
+							subscribeSet,
+							() => {
+								stop?.();
+								onReactiveEnd?.(version, currentCursor());
+							}
 						);
-						return wrapReturn(reactived) as Subscription<never>;
+						if (signal?.aborted) reactived.unsubscribe();
+						const wrapped = wrapReturn(reactived);
+						stop = wrapped.unsubscribe;
+						return wrapped as Subscription<never>;
 					}
 					if (registeredKind === 'search') {
 						const searched = await subscribeSearch(
@@ -3434,15 +3570,26 @@ export const createSyncEngine = (
 			writers.set(table, writer as TableWriter);
 		},
 
+		invalidateReactivePermissions: (collection) => {
+			permissionEpoch++;
+			cachedReruns.clear();
+			for (const sub of [...reactiveSubs])
+				if (collection === undefined || sub.collection === collection)
+					sub.end();
+		},
 		registerReactive: (query) => {
+			if (registry.has(query.name))
+				engine.invalidateReactivePermissions(query.name);
 			registry.set(query.name, query);
 		},
 
 		registerReader: (table, reader) => {
+			if (readers.has(table)) engine.invalidateReactivePermissions();
 			readers.set(table, reader as TableReader);
 		},
 
 		registerPermissions: (table, rules) => {
+			engine.invalidateReactivePermissions();
 			permissions.set(table, rules as TablePermissions<unknown, unknown>);
 		},
 

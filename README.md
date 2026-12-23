@@ -1126,3 +1126,11 @@ PostgreSQL checkpoint audit writes now explicitly bind JSON as text before
 conversion. Inspect historical decision values with jsonb_typeof and preserve
 the original audit rows. Review any string-encoded decisions offline before
 using them as evidence.
+
+### Migrating reactive queries to 4.6.0
+
+This release deliberately changes behavior within 4.x. Use plain JSON query parameters or omit them. Replace class instances, sparse arrays, undefined fields and implicit context-based caching. Return detached, structured-cloneable row data without shared memory. Query bodies must be read-only because initial reads can repeat up to four times on concurrent writes. A busy subscription can fail setup and require a new subscription.
+
+Each subscription runs privately by default. Provide live `authorize(params, ctx)` for restricted queries. An omitted authorization rule means the query is public. To bind a subscription to a permission revision, supply `accessScope(params, ctx)` returning a trusted `{scope, permissionRevision}` with nonempty strings. Add `share: true` only when those fields and the exact parameters determine all reads and results, including tenant, workspace, user, filters and row rules. Never copy this assertion from a client. Shared ranges use table invalidation. Cache hits require the current engine version.
+
+Call `engine.invalidateReactivePermissions(collection)` on permission changes on every serving instance. Omit the name to end all reactive subscriptions. This also invalidates in-flight setup and shared cache entries. Checks run at setup, on affected updates and while idle every 30 seconds by default. Configure `reactiveRecheckMs` from 10 through 60000 ms. Each authorization check times out after the shorter of five seconds and that interval. A denial, changed binding, failed check or failed rerun clears and ends the subscription. Direct clients receive removals and can use `onReactiveEnd`. Socket clients get an empty snapshot and an error. Clear any external caches and subscribe afresh after verification. Use scoped readers and publish all committed changes to the engine.

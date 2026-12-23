@@ -488,6 +488,24 @@ export const createSyncConnection = ({
 				params: frame.params,
 				ctx,
 				since: frame.since,
+				onReactiveEnd: (version, cursor) => {
+					if (!ownsSubscription()) return;
+					subscriptionOwners.delete(frame.id);
+					subscriptions.delete(frame.id);
+					pending = pending.filter((d) => d.id !== frame.id);
+					send({
+						type: 'snapshot',
+						id: frame.id,
+						rows: [],
+						version,
+						cursor
+					});
+					send({
+						type: 'error',
+						id: frame.id,
+						message: 'Reactive subscription ended'
+					});
+				},
 				onDiff: (diff, diffVersion, cursor) => {
 					if (!ownsSubscription()) return;
 					bufferDiff(
