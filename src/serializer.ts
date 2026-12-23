@@ -1,4 +1,4 @@
-import type { ClientFrame, ServerFrame } from './engine/connection';
+import type { ClientFrame, ServerFrame } from './engine/frames';
 
 /**
  * Wire-format adapter (1.16.0). The engine and client default to JSON, but

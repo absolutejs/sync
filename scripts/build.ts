@@ -96,3 +96,12 @@ if (!engineBrowserBuild.success) {
 
 await $`tsc --emitDeclarationOnly --project tsconfig.build.json`;
 await $`absolute-manifest emit`;
+
+// Inferred dynamic import types can introduce a server dependency even when
+// every source import is client-safe. Check the emitted surface too.
+for (const path of new Bun.Glob('client/**/*.d.ts').scanSync(DIST)) {
+	const types = await Bun.file(DIST + '/' + path).text();
+	if (/(?:from\s+|import\s*\(\s*)['"]\.\.(?:\/(?:index|engine\/(?:connection|syncEngine)))?['"]/.test(types)) {
+		throw new Error('Server declarations leaked into ' + path);
+	}
+}
