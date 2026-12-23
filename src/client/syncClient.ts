@@ -1338,8 +1338,9 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 				// ignore unparseable frames
 			}
 		};
-		ws.onclose = () => {
+		ws.onclose = (event) => {
 			if (socket !== ws || closed) return;
+			if (session && event?.code === 4401) return close();
 			socket = undefined;
 			connected = false;
 			if (closed) {

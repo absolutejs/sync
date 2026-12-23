@@ -64,11 +64,20 @@ export type DurableMutationRunResult<R> = {
  */
 export type DurableMutationRunner = <R>(
 	operation: DurableMutationOperation,
-	execute: (tx: unknown) => Promise<R>
+	execute: (tx: unknown) => Promise<R>,
+	/** Call inside the transaction before returning an existing managed receipt. */
+	verifyReplay?: (tx: unknown) => Promise<void>
 ) => Promise<DurableMutationRunResult<R>>;
 
 /** Server-owned configuration for exactly-once mutation effects. */
 export type DurableMutationsOptions<Ctx = unknown> = {
+	/** Mandatory for managed writes. Lock the current grant until commit and check it again after the handler. */
+	fence?: (
+		tx: unknown,
+		scope: string,
+		operation: DurableMutationOperation,
+		ctx: Ctx
+	) => Promise<boolean>;
 	/**
 	 * Resolve the authenticated account/tenant boundary for receipt isolation.
 	 * The returned value must be stable for the same principal across reconnects.

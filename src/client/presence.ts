@@ -5,6 +5,7 @@ import { createReconnectBackoff } from './reconnectBackoff';
 export type { PresenceMember } from '../engine/presence';
 
 export type PresenceClientOptions<S> = {
+	sessionKey?: string;
 	/** WebSocket URL of the {@link syncSocket} endpoint (e.g. `ws://host/sync/ws`). */
 	url: string;
 	/** Presence room to join (e.g. a document id or channel). */
@@ -92,7 +93,13 @@ export const createPresence = <S>(
 			// validates structurally on encode.
 			socket?.send(
 				serializer.encodeClient(
-					frame as Parameters<FrameSerializer['encodeClient']>[0]
+					(options.sessionKey === undefined
+						? frame
+						: {
+								type: 'managed',
+								sessionKey: options.sessionKey,
+								frame
+							}) as Parameters<FrameSerializer['encodeClient']>[0]
 				) as string
 			);
 		}
@@ -106,14 +113,13 @@ export const createPresence = <S>(
 		socket = ws;
 		ws.onopen = () => {
 			connected = true;
-			ws.send(
-				serializer.encodeClient({
-					type: 'presence-join',
-					room: options.room,
-					memberId: id,
-					state
-				}) as string
-			);
+			if (ws !== socket || closed) return;
+			send({
+				type: 'presence-join',
+				room: options.room,
+				memberId: id,
+				state
+			});
 		};
 		ws.onmessage = (event) => {
 			let frame: {
@@ -125,6 +131,17 @@ export const createPresence = <S>(
 			};
 			const decoded = serializer.decode(event.data);
 			if (decoded === null || typeof decoded !== 'object') {
+				return;
+			}
+			if (closed || ws !== socket) return;
+			if (
+				options.sessionKey !== undefined &&
+				Reflect.get(decoded, 'sessionKey') !== options.sessionKey
+			) {
+				closed = true;
+				members.clear();
+				emit();
+				ws.close();
 				return;
 			}
 			frame = decoded as typeof frame;
@@ -143,7 +160,13 @@ export const createPresence = <S>(
 			}
 			emit();
 		};
-		ws.onclose = () => {
+		ws.onclose = (event) => {
+			if (ws !== socket) return;
+			if (options.sessionKey !== undefined) {
+				members.clear();
+				emit();
+				if (event?.code === 4401) closed = true;
+			}
 			connected = false;
 			if (closed || reconnectMs <= 0) {
 				return;
@@ -178,6 +201,7 @@ export const createPresence = <S>(
 			send({ type: 'presence-leave', room: options.room });
 			socket?.close();
 			members.clear();
+			snapshot = [];
 		}
 	};
 };

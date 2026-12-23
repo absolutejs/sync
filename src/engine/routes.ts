@@ -126,6 +126,14 @@ export const headlessSyncRoute = <Ctx>(
 			mutations: rawMutations.map(parseHeadlessMutation),
 			pulls: rawPulls.map(parseHeadlessPull)
 		};
+		if (
+			managed &&
+			(new Set(request.mutations?.map((m) => m.operationId)).size !==
+				rawMutations.length ||
+				new Set(request.pulls?.map((p) => p.id)).size !==
+					rawPulls.length)
+		)
+			throw Error('Duplicate managed Sync operation or pull');
 		const mutations: HeadlessSyncResponse['mutations'] = [];
 		for (const mutation of request.mutations ?? []) {
 			try {
@@ -154,6 +162,7 @@ export const headlessSyncRoute = <Ctx>(
 			try {
 				await engine.verifySession(ctx, sessionKey);
 				const subscription = await engine.subscribe({
+					sessionKey,
 					collection: pull.collection,
 					params: pull.params,
 					ctx,
@@ -190,6 +199,28 @@ export const headlessSyncRoute = <Ctx>(
 				});
 			}
 		}
+		if (managed) {
+			for (const pull of request.pulls ?? [])
+				if (pulls.some((r) => r.id === pull.id && r.type !== 'error'))
+					await engine.verifyRead(
+						pull.collection,
+						pull.params,
+						ctx,
+						sessionKey
+					);
+			for (const mutation of request.mutations ?? [])
+				if (
+					mutations.some(
+						(r) =>
+							r.operationId === mutation.operationId &&
+							r.status === 'ack'
+					)
+				)
+					await engine.verifySession(ctx, sessionKey, {
+						type: 'mutate',
+						...mutation
+					});
+		}
 		await engine.verifySession(ctx, sessionKey);
 		return managed
 			? { version: 2, sessionKey, mutations, pulls }
@@ -214,13 +245,15 @@ export const hydrateRoute = <Row, Params, Ctx>(
 	collection: CollectionDefinition<Row, Params, Ctx>,
 	resolveContext: (
 		context: SyncRouteContext
-	) => Ctx = emptyContext as () => Ctx
+	) => Ctx = emptyContext as () => Ctx,
+	binding?: (context: SyncRouteContext) => string
 ) => {
 	return async (context: SyncRouteContext): Promise<Row[]> => {
 		const rows = await engine.hydrate(
 			collection.name,
 			context.query as Params,
-			resolveContext(context)
+			resolveContext(context),
+			{ sessionKey: binding?.(context) }
 		);
 		return rows as Row[];
 	};
@@ -240,13 +273,18 @@ export const mutateRoute = <Args, Ctx, Result>(
 	mutation: MutationDefinition<Args, Ctx, Result>,
 	resolveContext: (
 		context: SyncRouteContext
-	) => Ctx = emptyContext as () => Ctx
+	) => Ctx = emptyContext as () => Ctx,
+	binding?: (context: SyncRouteContext) => {
+		sessionKey: string;
+		operationId: string;
+	}
 ) => {
 	return async (context: SyncRouteContext): Promise<Result> => {
 		const result = await engine.runMutation(
 			mutation.name,
 			context.body as Args,
-			resolveContext(context)
+			resolveContext(context),
+			binding?.(context)
 		);
 		return result as Result;
 	};
