@@ -119,10 +119,82 @@ export async function quarantineSyncNamespace({
 			if (!(await tx.getMutation(record.operationId))?.held)
 				throw denied();
 		}
-		await tx.setInstallationId(stopped + (expected ?? 'legacy'));
+		await tx.setInstallationId(
+			stopped +
+				(expected ??
+					(namespace.startsWith(docPrefix) &&
+					prior?.startsWith('sync47:')
+						? prior.slice(7)
+						: 'legacy'))
+		);
 	});
 }
+const docPrefix = 'sync49-document:';
+const documents = new WeakMap<
+	SyncSession,
+	{ collection: string; id: string; used: boolean }
+>();
+const parents = new WeakMap<SyncSession, SyncSessionOptions>();
+export const consumeDocumentSession = (
+	session: SyncSession,
+	collection: string,
+	id: string
+) => {
+	const entry = documents.get(session);
+	if (
+		!entry ||
+		entry.used ||
+		entry.collection !== collection ||
+		entry.id !== id
+	)
+		throw Error('Fresh document session required');
+	entry.used = true;
+};
+export async function openDocumentSession(
+	parent: SyncSession,
+	collection: string,
+	id: string,
+	editorId: string
+) {
+	const config = parents.get(parent);
+	if (
+		!config ||
+		documents.has(parent) ||
+		![collection, id, editorId].every(
+			(x) => typeof x === 'string' && x.trim() && x.length <= 200
+		)
+	)
+		throw denied();
+	const namespace =
+		docPrefix +
+		JSON.stringify([parent.namespace, collection, id, editorId]);
+	const request = {
+		name: collection + ':read',
+		args: { id },
+		operationId: editorId,
+		attempts: 0,
+		createdAt: Date.now(),
+		optimistic: [],
+		inverse: []
+	};
+	await parent.check('read', request);
+	const child = await openSyncSession(
+		{ ...config, namespace, signal: parent.signal },
+		internal
+	);
+	documents.set(child, { collection, id, used: false });
+	child.signal.addEventListener(
+		'abort',
+		() => {
+			void child.logout().catch(() => {});
+		},
+		{ once: true }
+	);
+	return child;
+}
+const internal = Symbol('document');
 export async function reviewSyncOperation(options: {
+	freshSession?: SyncSession;
 	store: SyncLocalStore;
 	namespace: string;
 	operationId: string;
@@ -168,10 +240,45 @@ export async function reviewSyncOperation(options: {
 			throw denied();
 		return row;
 	};
+	const checkDocument = async () => {
+		if (!namespace.startsWith(docPrefix)) return;
+		const session = options.freshSession;
+		if (!session || !parents.has(session) || documents.has(session))
+			throw denied();
+		const [, collection, id] = JSON.parse(
+			namespace.slice(docPrefix.length)
+		);
+		const saved = await store.transaction(namespace, 'readonly', (tx) =>
+			tx.getInstallationId()
+		);
+		if (!saved?.startsWith(stopped)) throw denied();
+		const [tenant, actor, account, , sessionId] = JSON.parse(
+			saved.slice(stopped.length)
+		);
+		const current = session.identity;
+		if (
+			tenant !== current.tenant ||
+			actor !== current.actor ||
+			account !== current.account ||
+			sessionId === current.sessionId
+		)
+			throw denied();
+		await session.check('read', {
+			operationId,
+			name: collection + ':review',
+			args: { id },
+			attempts: 0,
+			createdAt: Date.now(),
+			optimistic: [],
+			inverse: []
+		});
+	};
+	await checkDocument();
 	const prior = await store.transaction(namespace, 'readonly', load);
 	const fingerprint = JSON.stringify(prior);
 	if ((await verify(structuredClone(prior), decision)) !== true)
 		throw denied();
+	await checkDocument();
 	await store.transaction(namespace, 'readwrite', async (tx) => {
 		const current = await load(tx);
 		if (JSON.stringify(current) !== fingerprint) throw denied();
@@ -179,8 +286,23 @@ export async function reviewSyncOperation(options: {
 	});
 	return decision;
 }
+export const draftKey = Symbol('edit');
+const writers = new WeakMap<
+	SyncSession,
+	(name: string, args: unknown) => Promise<string>
+>();
+export async function stageEdit(
+	session: SyncSession,
+	name: string,
+	args: unknown
+) {
+	const write = writers.get(session);
+	if (!write) throw denied();
+	return write(name, args);
+}
 export async function openSyncSession(
-	options: SyncSessionOptions
+	options: SyncSessionOptions,
+	mode?: typeof internal
 ): Promise<SyncSession> {
 	const {
 		namespace,
@@ -245,6 +367,11 @@ export async function openSyncSession(
 	await raw.transaction(namespace, 'readwrite', async (tx) => {
 		ensureProtected(tx, synthetic);
 		const saved = await tx.getInstallationId();
+		if (
+			namespace.startsWith(docPrefix) &&
+			(mode !== internal || saved !== undefined)
+		)
+			throw denied();
 		if (saved === undefined) {
 			if (
 				(await tx.listCollections()).length ||
@@ -299,7 +426,7 @@ export async function openSyncSession(
 		close();
 		throw denied();
 	}
-	return Object.freeze({
+	const session = Object.freeze({
 		namespace,
 		identity,
 		key,
@@ -320,6 +447,42 @@ export async function openSyncSession(
 			});
 		}
 	});
+	parents.set(session, {
+		namespace,
+		identity,
+		readUntil,
+		verify,
+		store: raw,
+		signal,
+		synthetic,
+		createId,
+		retry: options.retry
+	});
+	writers.set(session, async (name, args) => {
+		assert();
+		const operationId = 'edit:' + globalThis.crypto.randomUUID();
+		await raw.transaction(namespace, 'readwrite', async (tx) => {
+			ensureProtected(tx, synthetic);
+			const prior = await tx.getInstallationId();
+			if (prior !== active && prior !== stopped + key) throw denied();
+			if (await tx.getMutation(operationId)) throw denied();
+			await tx.putMutation({
+				name,
+				args,
+				operationId,
+				createdAt: Date.now(),
+				attempts: 0,
+				held: true,
+				state: 'dead-letter',
+				deadLetteredAt: Date.now(),
+				optimistic: [],
+				inverse: []
+			});
+			if (!(await tx.getMutation(operationId))?.held) throw denied();
+		});
+		return operationId;
+	});
+	return session;
 }
 export type SessionWiring = {
 	namespace: string;

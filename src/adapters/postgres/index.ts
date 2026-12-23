@@ -265,3 +265,7 @@ export {
 export type { PostgresTableRevisionSourceOptions } from './revisions';
 export { createPostgresSignalReaction } from './reaction';
 export type { PostgresSignalReactionOptions } from './reaction';
+export {
+	createPostgresDocumentStore,
+	postgresDocumentsMigration
+} from './documents';

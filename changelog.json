@@ -8,6 +8,39 @@
 					"kind": "breaking",
 					"migration": {
 						"manual": true,
+						"instruction": "Stop old clients and writers. Review visible text and reserved IDs offline, install the document and receipt migrations, then register managed documents and open protected editor sessions. See docs/documents-49.md."
+					},
+					"summary": "Serialize collaborative edits under a transaction lock, isolate protected editor drafts and fence deleted and compacted generations.",
+					"symbols": [
+						"createSyncEngine",
+						"SyncEngine",
+						"SyncEngineOptions",
+						"createCollaborativeText",
+						"CollaborativeTextOptions",
+						"openDocumentSession",
+						"openSyncSession",
+						"reviewSyncOperation",
+						"defineDocument",
+						"createPostgresDocumentStore",
+						"postgresDocumentsMigration",
+						"createTextCrdt",
+						"mergeTextState",
+						"compact",
+						"TextState",
+						"useCollaborativeText",
+						"manifest"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.9.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "breaking",
+					"migration": {
+						"manual": true,
 						"instruction": "Stop writers and review every historical receipt. Configure authorizeSession, transaction fences and replay verification. See docs/managed-48.md."
 					},
 					"summary": "Recheck managed session and collection permissions through delivery and fence durable mutations in the commit transaction.",

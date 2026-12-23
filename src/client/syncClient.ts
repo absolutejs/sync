@@ -1,4 +1,5 @@
 import {
+	draftKey,
 	SyncPolicyUnavailable,
 	claimSyncOperation,
 	holdSyncOperation,
@@ -1626,6 +1627,23 @@ export const createSyncClient = (options: SyncClientOptions): SyncClient => {
 										(await tx.getMutation(operationId))
 									)
 										throw Error('Duplicate Sync operation');
+									const draft = Reflect.get(
+										mutateOptions,
+										draftKey
+									);
+									if (session && draft !== undefined) {
+										const staged =
+											await tx.getMutation(draft);
+										if (
+											!staged?.held ||
+											staged.review ||
+											staged.name !== record.name ||
+											JSON.stringify(staged.args) !==
+												JSON.stringify(record.args)
+										)
+											throw Error('Edit binding changed');
+										await tx.deleteMutation(draft);
+									}
 									await tx.putMutation(record);
 									if (
 										session &&

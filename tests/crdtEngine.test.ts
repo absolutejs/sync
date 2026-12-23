@@ -12,7 +12,7 @@ const setup = (registerCrdt: boolean) => {
 		state: { elements: [] },
 		title: 'base'
 	});
-	const engine = createSyncEngine();
+	const engine = createSyncEngine({ syntheticCollaboration: true });
 	engine.registerReader('doc', {
 		all: () => [...docs.values()],
 		get: (id) => docs.get(String(id)),

@@ -12,7 +12,7 @@ import type { TextState } from '../crdt';
  * field, merges remote edits into a local replica, and returns the merged
  * `text`, a `setText` that broadcasts the merge, and the connection `status`.
  * Concurrent edits from other clients converge with no clobbering and no custom
- * server mutation (the engine's `registerCrdt` auto-registers the merge).
+ * server mutation (the engine's `registerDocument` auto-registers the merge).
  *
  * SSR-safe: the socket opens in an effect, and re-opens if the target row/field
  * changes; it closes on unmount.
@@ -29,15 +29,35 @@ export const useCollaborativeText = <State = TextState>(
 	});
 	const controllerRef = useRef<CollaborativeText | null>(null);
 
+	const bound = useRef(options.session);
 	useEffect(() => {
-		const controller = createCollaborativeText<State>(options);
-		controllerRef.current = controller;
-		const unsubscribe = controller.subscribe(setState);
-
+		let stopped = false;
+		let unsubscribe: (() => void) | undefined;
+		// Strict Mode can immediately dispose the first mount. Consume a child
+		// session only once that mount survives its synchronous cleanup.
+		queueMicrotask(() => {
+			if (stopped) return;
+			try {
+				const controller = createCollaborativeText<State>(options);
+				controllerRef.current = controller;
+				bound.current = options.session;
+				unsubscribe = controller.subscribe(setState);
+			} catch {
+				setState({
+					ready: false,
+					status: 'closed',
+					refused: 'Document unavailable',
+					text: '',
+					unsent: 0
+				});
+			}
+		});
 		return () => {
-			unsubscribe();
-			controller.close();
+			stopped = true;
+			unsubscribe?.();
+			controllerRef.current?.close();
 			controllerRef.current = null;
+			bound.current = undefined;
 		};
 		// Re-open only when the subscription identity changes.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -46,12 +66,23 @@ export const useCollaborativeText = <State = TextState>(
 		options.collection,
 		options.id,
 		options.field,
-		options.params
+		options.params,
+		options.session,
+		options.create,
+		options.keyField,
+		options.mutation,
+		options.replica,
+		options.synthetic
 	]);
 
+	const present =
+		options.session === bound.current &&
+		(!options.session || options.session.valid());
 	const setText = useCallback(
-		(next: string) => controllerRef.current?.setText(next),
-		[]
+		(next: string) => {
+			if (present) controllerRef.current?.setText(next);
+		},
+		[present]
 	);
 	const anchorAt = useCallback(
 		(index: number) => controllerRef.current?.anchorAt(index) ?? null,
@@ -65,10 +96,12 @@ export const useCollaborativeText = <State = TextState>(
 
 	return {
 		anchorAt,
+		unsent: state.unsent,
+		refused: state.refused,
 		indexOfAnchor,
-		ready: state.ready,
+		ready: present && state.ready,
 		setText,
 		status: state.status,
-		text: state.text
+		text: present ? state.text : ''
 	};
 };

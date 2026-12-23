@@ -67,6 +67,11 @@ import {
 	type ImportSnapshotOptions,
 	type MigrationImportResult
 } from './migrate';
+import {
+	documentTransactions,
+	installDocument,
+	type DocumentOptions
+} from './documents';
 import type { CrdtMergeable } from '../crdt';
 import {
 	clusterDiagnostics,
@@ -401,6 +406,7 @@ export type SyncEngine = {
 	 * `"<table>:merge"` mutation that upserts a row patch, so a client (e.g. the
 	 * `useCollaborativeText` framework hooks) needs no custom server mutation.
 	 */
+	registerDocument: <S>(options: DocumentOptions<S>) => void;
 	registerCrdt: <Row = Record<string, unknown>>(
 		table: string,
 		fields: CrdtFields<Row>
@@ -934,6 +940,7 @@ export type ReplayResult = {
 };
 
 export type SyncEngineOptions = {
+	syntheticCollaboration?: true;
 	/** Derive the current binding independently from authenticated context. */
 	sessionKey?: (ctx: unknown) => string | Promise<string>;
 	/** Required on managed engines. Resolve permission for this exact operation using current host state. */
@@ -3827,7 +3834,18 @@ export const createSyncEngine = (
 			schemas.set(table, schema as TableSchema<unknown>);
 		},
 
+		registerDocument: (config) => {
+			if (
+				!options.sessionKey ||
+				!options.durableMutations?.fence ||
+				options.syntheticCollaboration
+			)
+				throw Error('Managed document engine required');
+			installDocument(engine, config);
+		},
 		registerCrdt: (table, fields) => {
+			if (options.syntheticCollaboration !== true || options.sessionKey)
+				throw Error('Use registerDocument for live collaboration');
 			crdtFields.set(
 				table,
 				fields as Record<string, CrdtMergeable<unknown>>
@@ -3952,6 +3970,7 @@ export const createSyncEngine = (
 				const runHandler = async (tx: unknown) => {
 					await authorizeTx(tx);
 					const { actions, buffered } = makeActions(tx, ctx, true);
+					if (binding) documentTransactions.set(actions, tx);
 					const result = await invokeHandler(args, ctx, actions);
 					await authorizeTx(tx);
 					return { buffered, result };

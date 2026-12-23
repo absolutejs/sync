@@ -22,6 +22,8 @@ export const useCollaborativeText = <State = TextState>(
 	const text = ref('');
 	const status = ref<SyncCollectionStatus>('connecting');
 	const ready = ref(false);
+	const unsent = ref(0),
+		refused = ref<string | null>(null);
 
 	let controller: CollaborativeText | null = null;
 	let unsubscribe: (() => void) | null = null;
@@ -32,12 +34,14 @@ export const useCollaborativeText = <State = TextState>(
 			text.value = state.text;
 			status.value = state.status;
 			ready.value = state.ready;
+			unsent.value = state.unsent;
+			refused.value = state.refused;
 		});
 	});
 
 	const destroy = () => {
-		unsubscribe?.();
 		controller?.close();
+		unsubscribe?.();
 		unsubscribe = null;
 		controller = null;
 	};
@@ -49,5 +53,15 @@ export const useCollaborativeText = <State = TextState>(
 	const indexOfAnchor = (anchor: string | null) =>
 		controller?.indexOfAnchor(anchor) ?? 0;
 
-	return { anchorAt, destroy, indexOfAnchor, ready, setText, status, text };
+	return {
+		unsent,
+		refused,
+		anchorAt,
+		destroy,
+		indexOfAnchor,
+		ready,
+		setText,
+		status,
+		text
+	};
 };

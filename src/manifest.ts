@@ -312,7 +312,7 @@ export const manifest = defineManifest<
 			]
 		},
 		crdt: {
-			/* $self: the mergeable is passed per-field to engine.registerCrdt,
+			/* $self: the mergeable is passed per-field to engine.registerDocument,
 			 * not a config field. */
 			configPath: '$self',
 			contract: 'sync/crdt-adapter',
@@ -592,15 +592,15 @@ export const manifest = defineManifest<
 		},
 		{
 			description:
-				'Conflict-free collaborative editing: the engine merges the declared CRDT fields on write instead of overwriting, and auto-registers the merge mutation the useCollaborativeText hooks call. Rides the engine recipe.',
+				'Managed collaborative editing requires a session-bound engine, transaction locks and a reviewed adoption policy. See docs/documents-49.md.',
 			id: 'collaborative-text',
 			server: {
 				code: [
 					"// Rides the 'engine' recipe: `engine` is its module-scope binding.",
 					'const textCrdt = ${slot.crdt};',
 					'',
-					"// TODO: replace 'docs'/'body' with your table and CRDT field.",
-					"engine.registerCrdt('docs', { body: textCrdt });"
+					'// Configure managed engine options and host documentPolicy first.',
+					"// engine.registerDocument({ ...documentPolicy, collection: 'docs', adapter: textCrdt });"
 				].join('\n'),
 				imports: [],
 				placement: 'module-scope'
