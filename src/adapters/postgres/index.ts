@@ -252,6 +252,9 @@ export const postgresNotifyTrigger = (
 
 export {
 	createPostgresMutationRunner,
+	createPostgresSessionFence,
+	reviewPostgresReceipt,
+	type ReceiptReview,
 	postgresMutationReceiptsMigration
 } from './receipts';
 export type { PostgresReceiptDatabase } from './receipts';

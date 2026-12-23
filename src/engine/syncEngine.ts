@@ -166,6 +166,7 @@ export class SchemaError extends Error {
 }
 
 export type SubscribeArgs<T, P, Ctx> = {
+	sessionKey?: string;
 	/** Registered collection name. */
 	collection: string;
 	/** Query params (e.g. a filter value); passed to hydrate/match/authorize. */
@@ -231,7 +232,23 @@ export type Subscription<T> = {
 
 export type SyncEngine = {
 	managedSessions: boolean;
-	verifySession: (ctx: unknown, key?: string) => Promise<void>;
+	verifySession: (
+		ctx: unknown,
+		key?: string,
+		operation?: unknown
+	) => Promise<void>;
+	verifyRead: (
+		collection: string,
+		params: unknown,
+		ctx: unknown,
+		key?: string
+	) => Promise<void>;
+	watchSession: (
+		key: string,
+		check: () => Promise<void>,
+		end: () => void
+	) => () => void;
+	invalidateSession: (key: string) => void;
 	/** Register a collection definition (see {@link defineCollection}). */
 	register: <T, P = void, Ctx = CollectionContext>(
 		collection: CollectionDefinition<T, P, Ctx>
@@ -290,7 +307,7 @@ export type SyncEngine = {
 		collection: string,
 		params: unknown,
 		ctx: unknown,
-		options?: { signal?: AbortSignal }
+		options?: { signal?: AbortSignal; sessionKey?: string }
 	) => Promise<unknown[]>;
 	/**
 	 * Feed a committed change to `table` into the engine, fanning the resulting
@@ -919,6 +936,11 @@ export type ReplayResult = {
 export type SyncEngineOptions = {
 	/** Derive the current binding independently from authenticated context. */
 	sessionKey?: (ctx: unknown) => string | Promise<string>;
+	/** Required on managed engines. Resolve permission for this exact operation using current host state. */
+	authorizeSession?: (
+		ctx: unknown,
+		operation: unknown
+	) => boolean | Promise<boolean>;
 	/**
 	 * Stable identifier for this engine instance. Defaults to a per-process
 	 * random UUID. Pass a stable value (e.g. `${hostname}:${shardId}`) when
@@ -1469,6 +1491,28 @@ export const createSyncEngine = (
 	)
 		throw Error('Invalid reactive limits');
 	let permissionEpoch = 0;
+	const pendingChecks = new Map<string, Set<() => void>>();
+	const sessionWatchers = new Map<string, Set<() => void>>();
+	const accessChecks = new Map<
+		OnDiff,
+		{ collection: string; check: () => Promise<boolean>; end: () => void }
+	>();
+	const checkAccess = async (emit: OnDiff) => {
+		const guard = accessChecks.get(emit);
+		if (!guard) return true;
+		if (await guard.check()) return accessChecks.has(emit);
+		guard.end();
+		return false;
+	};
+	const timed = <T>(fn: () => Promise<T>) =>
+		boundedAccess(fn, Math.min(recheckMs, 5000));
+	if (
+		(options.sessionKey !== undefined ||
+			options.authorizeSession !== undefined) &&
+		(typeof options.sessionKey !== 'function' ||
+			typeof options.authorizeSession !== 'function')
+	)
+		throw new Error('Managed Sync requires authorizeSession');
 	type CachedRerun = {
 		rerunKey: string;
 		rows: unknown[];
@@ -2352,6 +2396,11 @@ export const createSyncEngine = (
 		emissions.push(...searchPairs([{ table, change }]));
 		const cursorForBatch = currentCursor();
 		for (const [subscription, diff] of emissions) {
+			if (
+				accessChecks.has(subscription.onDiff) &&
+				!(await checkAccess(subscription.onDiff))
+			)
+				continue;
 			if (subscription.kind === 'reactive')
 				await emitReactive(
 					subscription,
@@ -2469,6 +2518,11 @@ export const createSyncEngine = (
 		emissions.push(...searchPairs(changes));
 		const cursorForBatch = currentCursor();
 		for (const [subscription, diff] of emissions) {
+			if (
+				accessChecks.has(subscription.onDiff) &&
+				!(await checkAccess(subscription.onDiff))
+			)
+				continue;
 			if (subscription.kind === 'reactive')
 				await emitReactive(
 					subscription,
@@ -2629,7 +2683,9 @@ export const createSyncEngine = (
 		set: Set<ActiveSubscription>
 	): Promise<Subscription<unknown>> => {
 		if (definition.authorize !== undefined) {
-			const allowed = await definition.authorize(params, ctx);
+			const allowed = await timed(async () =>
+				definition.authorize!(params, ctx)
+			);
 			if (!allowed) {
 				throw new UnauthorizedError(
 					`subscribe to collection "${collection}"`
@@ -2688,7 +2744,9 @@ export const createSyncEngine = (
 		set: Set<ActiveSubscription>
 	): Promise<Subscription<unknown>> => {
 		if (definition.authorize !== undefined) {
-			const allowed = await definition.authorize(params, ctx);
+			const allowed = await timed(async () =>
+				definition.authorize!(params, ctx)
+			);
 			if (!allowed) {
 				throw new UnauthorizedError(
 					`subscribe to collection "${collection}"`
@@ -2885,7 +2943,9 @@ export const createSyncEngine = (
 		// similarity).
 		const query = params;
 		if (definition.authorize !== undefined) {
-			const allowed = await definition.authorize(query, ctx);
+			const allowed = await timed(async () =>
+				definition.authorize!(query, ctx)
+			);
 			if (!allowed) {
 				throw new UnauthorizedError(
 					`subscribe to collection "${collection}"`
@@ -3059,16 +3119,83 @@ export const createSyncEngine = (
 	};
 	const engine: SyncEngine = {
 		managedSessions: !!options.sessionKey,
-		verifySession: async (ctx, key) => {
+		watchSession: (key, check, end) => {
+			const group = sessionWatchers.get(key) ?? new Set();
+			group.add(end);
+			sessionWatchers.set(key, group);
+			let busy = false;
+			const timer = setInterval(() => {
+				if (busy) return;
+				busy = true;
+				void timed(check)
+					.catch(end)
+					.finally(() => {
+						busy = false;
+					});
+			}, recheckMs);
+			timer.unref?.();
+			return () => {
+				clearInterval(timer);
+				group.delete(end);
+				if (!group.size && sessionWatchers.get(key) === group)
+					sessionWatchers.delete(key);
+			};
+		},
+		invalidateSession: (key) => {
+			for (const cancel of pendingChecks.get(key) ?? []) cancel();
+			for (const end of [...(sessionWatchers.get(key) ?? [])]) end();
+		},
+		verifyRead: async (collection, params, ctx, key) => {
+			const def = registry.get(collection) as
+				| CollectionDefinition<unknown, unknown, unknown>
+				| undefined;
+			if (
+				!def ||
+				(def.authorize &&
+					(await timed(async () => def.authorize!(params, ctx))) !==
+						true)
+			)
+				throw new UnauthorizedError('Sync collection');
+			if (options.sessionKey || key !== undefined)
+				await engine.verifySession(ctx, key, {
+					type: 'read',
+					collection,
+					params
+				});
+		},
+		verifySession: async (ctx, key, operation = { type: 'connect' }) => {
 			if (key === undefined && !options.sessionKey) return;
 			if (
 				typeof key !== 'string' ||
-				!key.length ||
+				!key.trim() ||
 				key.length > 490 ||
-				!options.sessionKey ||
-				(await options.sessionKey(ctx)) !== key
+				!options.sessionKey
 			)
 				throw new UnauthorizedError('Sync session');
+			let invalid = false;
+			const stop = () => {
+				invalid = true;
+			};
+			const checks = pendingChecks.get(key) ?? new Set<() => void>();
+			checks.add(stop);
+			pendingChecks.set(key, checks);
+			try {
+				if (
+					!(await timed(
+						async () =>
+							(await options.sessionKey!(ctx)) === key &&
+							(await options.authorizeSession!(
+								ctx,
+								operation
+							)) === true
+					)) ||
+					invalid
+				)
+					throw new UnauthorizedError('Sync session');
+			} finally {
+				checks.delete(stop);
+				if (!checks.size) pendingChecks.delete(key);
+			}
 		},
 		register: (collection) => {
 			registry.set(collection.name, collection);
@@ -3097,6 +3224,7 @@ export const createSyncEngine = (
 		},
 
 		subscribe: async ({
+			sessionKey,
 			collection,
 			params,
 			ctx,
@@ -3134,7 +3262,26 @@ export const createSyncEngine = (
 				const tenantSlot = acquireSubscriptionSlot(ctx, { collection });
 				let slotHandedOff = false;
 				try {
-					const typedOnDiff = onDiff as OnDiff;
+					const epoch = permissionEpoch;
+					const guarded =
+						!!options.sessionKey ||
+						sessionKey !== undefined ||
+						(('kind' in registered
+							? registered.kind
+							: undefined) !== 'reactive' &&
+							!!(
+								'authorize' in registered &&
+								registered.authorize
+							));
+					const live = () =>
+						engine.verifyRead(collection, params, ctx, sessionKey);
+					if (guarded) await live();
+					let stopped = false;
+					const typedOnDiff: OnDiff = guarded
+						? (...args) => {
+								if (!stopped) (onDiff as OnDiff)(...args);
+							}
+						: (onDiff as OnDiff);
 					const subscribeSet = subsFor(collection);
 
 					// Wrap the eventual return so we (a) re-check signal after the
@@ -3145,15 +3292,52 @@ export const createSyncEngine = (
 					const wrapReturn = <T>(
 						sub: Subscription<T>
 					): Subscription<T> => {
-						checkAborted(signal);
+						if (
+							signal?.aborted ||
+							(guarded && epoch !== permissionEpoch)
+						) {
+							sub.unsubscribe();
+							checkAborted(signal);
+							throw new UnauthorizedError('Sync changed');
+						}
+						let unwatch: (() => void) | undefined;
 						const innerUnsubscribe = sub.unsubscribe;
 						let released = false;
 						const wrappedUnsubscribe = (): void => {
 							if (released) return;
 							released = true;
+							stopped = true;
+							unwatch?.();
+							accessChecks.delete(typedOnDiff);
 							releaseSubscriptionSlot(tenantSlot);
 							innerUnsubscribe();
 						};
+						if (
+							guarded &&
+							(registeredKind !== 'reactive' ||
+								engine.managedSessions)
+						) {
+							const end = () => {
+								if (!released) {
+									wrappedUnsubscribe();
+									onReactiveEnd?.(version, currentCursor());
+								}
+							};
+							accessChecks.set(typedOnDiff, {
+								collection,
+								check: () =>
+									live().then(
+										() => !stopped,
+										() => false
+									),
+								end
+							});
+							unwatch = engine.watchSession(
+								sessionKey ?? '',
+								live,
+								end
+							);
+						}
 						const wrapped = {
 							...sub,
 							unsubscribe: wrappedUnsubscribe
@@ -3180,6 +3364,13 @@ export const createSyncEngine = (
 							typedOnDiff,
 							subscribeSet
 						);
+						if (guarded)
+							try {
+								await live();
+							} catch (error) {
+								joined.unsubscribe();
+								throw error;
+							}
 						return wrapReturn(joined) as Subscription<never>;
 					}
 					if (registeredKind === 'graph') {
@@ -3195,6 +3386,13 @@ export const createSyncEngine = (
 							typedOnDiff,
 							subscribeSet
 						);
+						if (guarded)
+							try {
+								await live();
+							} catch (error) {
+								graphed.unsubscribe();
+								throw error;
+							}
 						return wrapReturn(graphed) as Subscription<never>;
 					}
 					if (registeredKind === 'reactive') {
@@ -3215,6 +3413,13 @@ export const createSyncEngine = (
 								onReactiveEnd?.(version, currentCursor());
 							}
 						);
+						if (guarded)
+							try {
+								await live();
+							} catch (error) {
+								reactived.unsubscribe();
+								throw error;
+							}
 						if (signal?.aborted) reactived.unsubscribe();
 						const wrapped = wrapReturn(reactived);
 						stop = wrapped.unsubscribe;
@@ -3233,6 +3438,13 @@ export const createSyncEngine = (
 							typedOnDiff,
 							subscribeSet
 						);
+						if (guarded)
+							try {
+								await live();
+							} catch (error) {
+								searched.unsubscribe();
+								throw error;
+							}
 						return wrapReturn(searched) as Subscription<never>;
 					}
 					const definition = registered as CollectionDefinition<
@@ -3240,15 +3452,6 @@ export const createSyncEngine = (
 						unknown,
 						unknown
 					>;
-
-					if (definition.authorize !== undefined) {
-						const allowed = await definition.authorize(params, ctx);
-						if (!allowed) {
-							throw new UnauthorizedError(
-								`subscribe to collection "${collection}"`
-							);
-						}
-					}
 
 					const key = definition.key ?? defaultKey;
 					const match = definition.match;
@@ -3310,6 +3513,7 @@ export const createSyncEngine = (
 					view.hydrate([...(await rehydrate())]);
 					const atVersion = version;
 
+					if (guarded) await live();
 					const subscription: ActiveSubscription = {
 						kind: 'view',
 						collection,
@@ -3375,14 +3579,20 @@ export const createSyncEngine = (
 		hydrate: async (collection, params, ctx, options) => {
 			const signal = options?.signal;
 			checkAborted(signal);
+			const read = () =>
+				engine.verifyRead(collection, params, ctx, options?.sessionKey);
+			if (engine.managedSessions || options?.sessionKey !== undefined)
+				await read();
 			const definition = registry.get(collection) as
 				| CollectionDefinition<unknown, unknown, unknown>
 				| undefined;
 			if (definition === undefined) {
 				throw new Error(`Unknown collection "${collection}"`);
 			}
-			if (definition.authorize !== undefined) {
-				const allowed = await definition.authorize(params, ctx);
+			if (!engine.managedSessions && definition.authorize !== undefined) {
+				const allowed = await timed(async () =>
+					definition.authorize!(params, ctx)
+				);
 				checkAborted(signal);
 				if (!allowed) {
 					throw new UnauthorizedError(
@@ -3391,6 +3601,7 @@ export const createSyncEngine = (
 				}
 			}
 			const raw = [...(await definition.hydrate(params, ctx))];
+			if (engine.managedSessions || definition.authorize) await read();
 			checkAborted(signal);
 			const tables = definition.tables ?? [collection];
 			const scopedTable = tables.length === 1 ? tables[0]! : undefined;
@@ -3588,6 +3799,9 @@ export const createSyncEngine = (
 
 		invalidateReactivePermissions: (collection) => {
 			permissionEpoch++;
+			for (const guard of [...accessChecks.values()])
+				if (collection === undefined || collection === guard.collection)
+					guard.end();
 			cachedReruns.clear();
 			for (const sub of [...reactiveSubs])
 				if (collection === undefined || sub.collection === collection)
@@ -3653,12 +3867,28 @@ export const createSyncEngine = (
 						.value as FenceHandle;
 					throw new EngineFencedError(oldest.reason);
 				}
+				const binding = executionOptions?.sessionKey;
+				const operationId = executionOptions?.operationId;
+				const request = { type: 'mutate', name, args, operationId };
+				if (engine.managedSessions || binding !== undefined) {
+					if (
+						!operationId?.trim() ||
+						!binding ||
+						!options.durableMutations?.fence
+					)
+						throw new UnauthorizedError(
+							'Managed mutation requires a bound transaction fence'
+						);
+					await engine.verifySession(ctx, binding, request);
+				}
 				const mutation = mutations.get(name);
 				if (mutation === undefined) {
 					throw new Error(`Unknown mutation "${name}"`);
 				}
 				if (mutation.authorize !== undefined) {
-					const allowed = await mutation.authorize(args, ctx);
+					const allowed = await timed(async () =>
+						mutation.authorize!(args, ctx)
+					);
 					if (!allowed) {
 						throw new UnauthorizedError(`run mutation "${name}"`);
 					}
@@ -3689,20 +3919,41 @@ export const createSyncEngine = (
 				// Run the handler (optionally inside the DB transaction), collecting its
 				// changes into a fresh buffer per attempt — so a transaction that retries
 				// or rolls back never double-emits or leaks a half-applied batch.
+				const verifyMutation = async () => {
+					if (binding === undefined) return;
+					if (
+						mutation.authorize &&
+						(await timed(async () =>
+							mutation.authorize!(args, ctx)
+						)) !== true
+					)
+						throw new UnauthorizedError('Sync operation');
+					await engine.verifySession(ctx, binding, request);
+				};
+				const authorizeTx = async (tx: unknown) => {
+					if (!binding) return;
+					if (
+						tx == null ||
+						(await options.durableMutations!.fence!(
+							tx,
+							binding,
+							{
+								scope: binding,
+								name,
+								args,
+								operationId: operationId!
+							},
+							ctx
+						)) !== true
+					)
+						throw new UnauthorizedError('Sync transaction');
+					await verifyMutation();
+				};
 				const runHandler = async (tx: unknown) => {
-					if (executionOptions?.sessionKey !== undefined) {
-						if (
-							mutation.authorize &&
-							(await mutation.authorize(args, ctx)) !== true
-						)
-							throw new UnauthorizedError('Sync operation');
-						await engine.verifySession(
-							ctx,
-							executionOptions.sessionKey
-						);
-					}
+					await authorizeTx(tx);
 					const { actions, buffered } = makeActions(tx, ctx, true);
 					const result = await invokeHandler(args, ctx, actions);
+					await authorizeTx(tx);
 					return { buffered, result };
 				};
 
@@ -3717,8 +3968,7 @@ export const createSyncEngine = (
 				const computeDelay = retry?.backoff ?? exponentialBackoff();
 				const maxElapsedMs = retry?.maxElapsedMs ?? 30_000;
 				const startedAt = Date.now();
-				const operationId = executionOptions?.operationId;
-				const binding = executionOptions?.sessionKey;
+
 				if (binding !== undefined) {
 					await engine.verifySession(ctx, binding);
 					if (!operationId)
@@ -3765,6 +4015,7 @@ export const createSyncEngine = (
 								durableMutations !== undefined &&
 								durableScope !== undefined
 							) {
+								let replayChecked = false;
 								const durableResult =
 									await durableMutations.run(
 										{
@@ -3778,7 +4029,19 @@ export const createSyncEngine = (
 												await runHandler(tx);
 											buffered = executed.buffered;
 											return executed.result;
+										},
+										async (tx) => {
+											await authorizeTx(tx);
+											replayChecked = true;
 										}
+									);
+								if (
+									binding &&
+									durableResult.replayed &&
+									!replayChecked
+								)
+									throw new UnauthorizedError(
+										'Unverified Sync receipt'
 									);
 								result = durableResult.result;
 								replayed = durableResult.replayed;
@@ -3794,6 +4057,7 @@ export const createSyncEngine = (
 							}
 							if (!replayed)
 								await fanOut(`mutation:${name}`, buffered);
+							await verifyMutation();
 							mutationsCompleted += 1;
 							emitActivity({
 								type: 'mutation',
@@ -3884,6 +4148,8 @@ export const createSyncEngine = (
 		},
 
 		runMutations: async (specs, ctx) => {
+			if (engine.managedSessions)
+				throw new UnauthorizedError('Use managed operation IDs');
 			// Empty batch: short-circuit. Don't open a DB tx for nothing —
 			// some adapters (PG with auto-commit, MySQL with implicit
 			// commit, etc.) count even an empty BEGIN/COMMIT as a real

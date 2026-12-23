@@ -274,7 +274,9 @@ test('session mismatch blocks HTTP and socket dispatch, receipt scope is indepen
 		scope = key;
 	const e = createSyncEngine({
 		sessionKey: () => key,
+		authorizeSession: () => true,
 		durableMutations: {
+			fence: async () => true,
 			scope: () => scope,
 			run: async (_, apply) => ({
 				result: await apply({}),
@@ -361,7 +363,9 @@ test('managed socket round trip and verified scope', async () => {
 	const s = await open();
 	const e = createSyncEngine({
 		sessionKey: () => s.key,
+		authorizeSession: () => true,
 		durableMutations: {
+			fence: async () => true,
 			scope: () => s.key,
 			run: async (_, apply) => ({
 				result: await apply({}),
@@ -372,6 +376,7 @@ test('managed socket round trip and verified scope', async () => {
 	e.registerMutation(
 		defineMutation({ name: 'send', handler: () => ++sends })
 	);
+	e.register({ name: 'x', hydrate: () => [], match: () => true });
 	class Wired extends Socket {
 		c = createSyncConnection({
 			engine: e,

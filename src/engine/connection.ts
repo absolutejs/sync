@@ -25,6 +25,7 @@ export type SyncConnectionOptions = {
 	 * the connection layer transport-agnostic.
 	 */
 	send: (frame: ServerFrame) => void | number;
+	terminate?: () => void;
 	/** Optional presence hub; enables the `presence-*` frames (see createPresenceHub). */
 	presence?: PresenceHub;
 	/**
@@ -181,6 +182,7 @@ export const createSyncConnection = ({
 	engine,
 	ctx,
 	send: rawSend,
+	terminate,
 	presence,
 	serializer = jsonSerializer
 }: SyncConnectionOptions): SyncConnection => {
@@ -197,23 +199,68 @@ export const createSyncConnection = ({
 	let slowSendsRecent = 0;
 	let activeKey: string | undefined;
 	let sending = Promise.resolve();
-	const send = (frame: ServerFrame) => {
+	let unwatch: (() => void) | undefined;
+	const reads = new Map<string, { collection: string; params: unknown }>();
+	const end = () => {
+		if (closed) return;
+		try {
+			deliver({ type: 'error', message: 'Sync session ended' });
+		} finally {
+			close();
+			terminate?.();
+		}
+	};
+	const current = async (key: string) => {
+		await engine.verifySession(ctx, key);
+		await Promise.all(
+			[...presenceRooms.keys()].map((room) =>
+				engine.verifySession(ctx, key, { type: 'presence-read', room })
+			)
+		);
+	};
+
+	const send = (frame: ServerFrame, operation?: unknown) => {
 		const key = activeKey;
 		if (key === undefined) return deliver(frame);
+		const ids =
+			frame.type === 'frame'
+				? frame.diffs.map((d) => d.id)
+				: frame.type === 'diff' || frame.type === 'snapshot'
+					? [frame.id]
+					: [];
+		const owners = ids.map((id) => subscriptionOwners.get(id));
+		const room =
+			frame.type === 'presence'
+				? presenceRooms.get(frame.room)
+				: undefined;
+		const stale = () =>
+			closed ||
+			ids.some((id, i) => owners[i] !== subscriptionOwners.get(id)) ||
+			(frame.type === 'presence' &&
+				room !== presenceRooms.get(frame.room));
 		sending = sending
 			.then(async () => {
+				if (stale()) return;
 				try {
-					await engine.verifySession(ctx, key);
-					if (!closed)
+					await Promise.all(
+						ids.map(async (id) => {
+							const read = reads.get(id);
+							if (read)
+								await engine.verifyRead(
+									read.collection,
+									read.params,
+									ctx,
+									key
+								);
+						})
+					);
+					if (operation)
+						await engine.verifySession(ctx, key, operation);
+					await current(key);
+					if (!stale())
 						deliver({ ...frame, sessionKey: key } as ServerFrame);
 				} catch {
-					if (!closed) {
-						deliver({
-							type: 'error',
-							message: 'Sync session ended'
-						});
-						close();
-					}
+					end();
 				}
 			})
 			.catch(() => close());
@@ -309,25 +356,40 @@ export const createSyncConnection = ({
 		const managed = envelope?.type === 'managed';
 		const frame = parseFrame(managed ? envelope.frame : packet, serializer);
 		if (managed && typeof envelope.sessionKey !== 'string') {
+			if (engine.managedSessions) return end();
 			deliver({ type: 'error', message: 'Invalid session' });
 			return;
 		}
 		const sessionKey = managed
 			? (envelope.sessionKey as string)
 			: undefined;
-		if (frame?.type === 'mutate' || frame?.type === 'subscribe') {
+		if (
+			engine.managedSessions ||
+			managed ||
+			frame?.type === 'mutate' ||
+			frame?.type === 'subscribe'
+		) {
 			try {
 				if (activeKey !== undefined && activeKey !== sessionKey)
 					throw Error();
 				if (engine.managedSessions || managed)
-					await engine.verifySession(ctx, sessionKey);
+					await engine.verifySession(
+						ctx,
+						sessionKey,
+						frame ?? { type: 'invalid' }
+					);
 				if (closed) return;
 				if (activeKey !== undefined && activeKey !== sessionKey)
 					throw Error();
 				activeKey = sessionKey;
+				if (sessionKey !== undefined && !unwatch)
+					unwatch = engine.watchSession(
+						sessionKey,
+						() => current(sessionKey),
+						end
+					);
 			} catch {
-				deliver({ type: 'error', message: 'Sync session ended' });
-				close();
+				end();
 				return;
 			}
 		}
@@ -354,12 +416,15 @@ export const createSyncConnection = ({
 				// The mutation's diffs were buffered during runMutation; flush them
 				// (as one frame) before the ack so the ack always arrives after.
 				flush();
-				send({
-					type: 'ack',
-					mutationId: frame.mutationId,
-					operationId: frame.operationId,
-					result
-				});
+				send(
+					{
+						type: 'ack',
+						mutationId: frame.mutationId,
+						operationId: frame.operationId,
+						result
+					},
+					frame
+				);
 			} catch (error) {
 				const rejection = toSyncMutationRejection(error);
 				send({
@@ -374,6 +439,7 @@ export const createSyncConnection = ({
 		}
 
 		if (frame.type === 'unsubscribe') {
+			reads.delete(frame.id);
 			subscriptionOwners.delete(frame.id);
 			pending = pending.filter((diff) => diff.id !== frame.id);
 			subscriptions.get(frame.id)?.unsubscribe();
@@ -436,15 +502,22 @@ export const createSyncConnection = ({
 
 		const owner = Symbol(frame.id);
 		subscriptionOwners.set(frame.id, owner);
+		reads.set(frame.id, {
+			collection: frame.collection,
+			params: frame.params
+		});
 		const ownsSubscription = () =>
 			!closed && subscriptionOwners.get(frame.id) === owner;
 		try {
 			const subscription = await engine.subscribe({
+				sessionKey,
 				collection: frame.collection,
 				params: frame.params,
 				ctx,
 				since: frame.since,
 				onReactiveEnd: (version, cursor) => {
+					if (activeKey !== undefined && ownsSubscription())
+						return end();
 					if (!ownsSubscription()) return;
 					subscriptionOwners.delete(frame.id);
 					subscriptions.delete(frame.id);
@@ -506,6 +579,8 @@ export const createSyncConnection = ({
 		} catch (error) {
 			if (!ownsSubscription()) return;
 			subscriptionOwners.delete(frame.id);
+			reads.delete(frame.id);
+			if (engine.managedSessions) return end();
 			send({
 				type: 'error',
 				id: frame.id,
@@ -517,6 +592,8 @@ export const createSyncConnection = ({
 	const close = () => {
 		if (closed) return;
 		closed = true;
+		unwatch?.();
+		reads.clear();
 		subscriptionOwners.clear();
 		pending = [];
 		pendingVersion = undefined;

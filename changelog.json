@@ -5,6 +5,36 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"manual": true,
+						"instruction": "Stop writers and review every historical receipt. Configure authorizeSession, transaction fences and replay verification. See docs/managed-48.md."
+					},
+					"summary": "Recheck managed session and collection permissions through delivery and fence durable mutations in the commit transaction.",
+					"symbols": [
+						"SyncEngine",
+						"SyncEngineOptions",
+						"SubscribeArgs",
+						"SyncConnectionOptions",
+						"DurableMutationsOptions",
+						"DurableMutationRunner",
+						"PresenceClientOptions",
+						"hydrateRoute",
+						"mutateRoute",
+						"postgresMutationReceiptsMigration",
+						"createPostgresSessionFence",
+						"reviewPostgresReceipt",
+						"ReceiptReview",
+						"createSyncConnection"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.8.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Let foreground clients retain verified cached rows during a temporary policy outage until the original read lease expires. Return unavailable explicitly to pause connections. Writes and background requests still require live approval.",
 					"symbols": [

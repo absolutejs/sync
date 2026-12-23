@@ -454,6 +454,8 @@ export const syncSocket = ({
 				tracked.activate = async (ctx) => {
 					if (connections.get(bunWs.id) !== tracked) return;
 					const connection = createSyncConnection({
+						terminate: () =>
+							bunWs.close?.(4401, 'Sync session ended'),
 						engine,
 						ctx,
 						presence,
