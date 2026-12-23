@@ -4,7 +4,7 @@ import {
 	requireSession,
 	type SyncSession
 } from './session';
-import type { ServerFrame } from '../engine/connection';
+import type { ServerFrame } from '../engine/frames';
 import type { RowKey } from '../engine/types';
 import type {
 	MutateOptions,

@@ -340,7 +340,7 @@ export const claimSyncOperation = async (
 	tx: SyncLocalTransaction,
 	s: SyncSession,
 	row: LocalMutationRecord
-) => {
+): Promise<LocalMutationRecord | undefined> => {
 	const current = await tx.getMutation(row.operationId);
 	if (
 		!current ||

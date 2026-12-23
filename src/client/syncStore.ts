@@ -1,4 +1,4 @@
-import type { ServerFrame } from '../engine/connection';
+import type { ServerFrame } from '../engine/frames';
 import type { RowKey } from '../engine/types';
 import type { MutationStorage, PendingMutationRecord } from './syncCollection';
 import { jsonSerializer, type FrameSerializer } from '../serializer';

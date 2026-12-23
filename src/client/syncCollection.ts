@@ -1,4 +1,4 @@
-import type { ServerFrame } from '../engine/connection';
+import type { ServerFrame } from '../engine/frames';
 import type { RowKey } from '../engine/types';
 import { jsonSerializer, type FrameSerializer } from '../serializer';
 import {
@@ -14,7 +14,7 @@ const serverFrameTypes = [
 	'reject'
 ] as const;
 
-export type { ServerFrame } from '../engine/connection';
+export type { ServerFrame } from '../engine/frames';
 
 export type SyncCollectionStatus = 'connecting' | 'ready' | 'closed';
 
