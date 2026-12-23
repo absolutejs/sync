@@ -4,6 +4,39 @@ Reactive data primitives for [Elysia](https://elysiajs.com) and the AbsoluteJS
 ecosystem — kill polling and keep a remote store off your hot path, **on your own
 database and ORM** (Drizzle _or_ Prisma, any DB they support).
 
+## Breaking polling migration in 4.5.0
+
+Existing 4.x ranges can install this change. Pin 4.4.2 until cutover. Stop old
+workers, preserve the outbox and independently verify the last accepted sequence.
+Remove `startSeq`. Import the following helpers from `@absolutejs/sync/engine`.
+
+1. Apply `syncCheckpointMigration` and use `createPostgresCheckpointStore({query, codec})`
+   with primary reads and a host authenticated encryption codec. Alternative durable
+   stores must atomically compare revisions and record every decision. Use opaque
+   identifiers and evidence references only in the audit log. Memory requires
+   explicit synthetic mode on both store and checkpoint.
+2. Use `createSyncCheckpoint<number>({scope,store,authorize,validate,verifyReview})`.
+   Bind verified tenant, source, target, account and configuration revision. Recheck
+   permission on each callback. Validate nonnegative safe integers. Verify operator,
+   stopped workers and exact independent evidence inside verifyReview.
+3. Call `checkpoint.review({action:'adopt',expected:0,actor,evidence,workersStopped:true,accepted:watermark})`.
+   Mark interrupted imports with `interrupted:true`. For missing history use a
+   verified full baseline. A scope change requires reviewed resync after resolving
+   pending work. Never bootstrap an unknown cursor to zero automatically.
+4. Pass checkpoint to createPollingChangeSource. Poll a commit-ordered prefix
+   strictly after the watermark, up to maxRows (default 1000), using JSON rows
+   under 4 Mi characters per batch. Sequence gaps are permitted only when no
+   earlier row can still commit. Await all effects and onProcessed before pruning.
+
+Check read().pending after failure. Supply lookup for authoritative acceptance of
+the exact batch including acknowledgement. Only an explicitly durable idempotent
+receiver may replay the same delivery ID and payload. It owns deduplication of
+every effect, including partial delivery. Otherwise stop workers and review the
+exact expected revision and attempt. Confirm verified acceptance or repair after
+proof of no effect. Invalid pages require repair or an audited exclusion through
+a verified watermark. Stop aborts new dispatch but cannot undo a started effect.
+Run `bash tests/verifyCheckpoints.sh tests/checkpoints.test.ts` with Docker.
+
 ## Platform-managed runtime
 
 Platforms can supply bounded Sync lifecycle settings without inventing their
@@ -744,7 +777,7 @@ mutate({
 | `registerWriter(table, { insert, update, delete })`                                      | Teach the engine how to persist a table (any ORM), so writes auto-emit — you can't write without going live.                                                                                                                                                                                                                                    |
 | `createAggregate({ key, groupBy?, value? })`                                             | Incremental count/sum/avg/min/max by group.                                                                                                                                                                                                                                                                                                     |
 | `createMaterializedView({ key, match, equals? })`                                        | The predicate-matching IVM primitive (`apply`/`reset` → diffs).                                                                                                                                                                                                                                                                                 |
-| `createPollingChangeSource({ poll, intervalMs?, startSeq?, onProcessed? })`              | DB-agnostic CDC `ChangeSource` that tails a changelog (outbox) table.                                                                                                                                                                                                                                                                           |
+| `createPollingChangeSource({ checkpoint, poll, intervalMs?, onProcessed? })`              | DB-agnostic CDC `ChangeSource` that tails a changelog (outbox) table.                                                                                                                                                                                                                                                                           |
 | `engine.connectCluster(bus)` + `createInMemoryClusterBus()`                              | Horizontal scale: fan changes across server instances over a `ClusterBus` (BYO Redis/Postgres; in-memory bus for dev).                                                                                                                                                                                                                          |
 | `createPresenceHub()` + `syncSocket({ engine, presence })`                               | Ephemeral room-scoped presence (online / typing / cursors) over the same socket — not persisted, auto-cleaned on disconnect.                                                                                                                                                                                                                    |
 | `query(source).filter().map().join().leftJoin().groupBy().orderBy()`                     | Declarative incremental query builder (the operator graph).                                                                                                                                                                                                                                                                                     |

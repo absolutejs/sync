@@ -5,6 +5,35 @@
 		{
 			"changes": [
 				{
+					"kind": "changed",
+					"summary": "Breaking for 4.x polling consumers. Replace startSeq with a reviewed durable checkpoint before upgrading. Validate complete batches and hold uncertain delivery for verification",
+					"symbols": [
+						"createPollingChangeSource",
+						"PollingChangeSourceOptions",
+						"PollingBatch",
+						"PollingDelivery",
+						"createSyncCheckpoint",
+						"createPostgresCheckpointStore",
+						"createSyntheticCheckpointStore",
+						"syncCheckpointMigration",
+						"SyncScope",
+						"SyncPending",
+						"SyncSnapshot",
+						"SyncDecision",
+						"SyncCheckpointStore",
+						"SyncReview",
+						"SyncCheckpointOptions",
+						"SyncCheckpoint",
+						"parseOutboxRow"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.5.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "watchSyncStore(series, name, store) records a pack-shaped store in one call: its own methods and the reader and writer it hands the engine (name.getById, name.reader.all, name.writer.insert), other properties untouched, wrapping twice records once",
 					"symbols": [

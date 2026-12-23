@@ -1,3 +1,4 @@
+import { checkpoint } from './checkpointFixture';
 import { describe, expect, test } from 'bun:test';
 import { createHealthChecker } from '@absolutejs/health';
 import { postgresChangeSource } from '../src/adapters/postgres';
@@ -142,6 +143,7 @@ describe('sync_feed', () => {
 		let failing = false;
 		await engine.connectSource(
 			createPollingChangeSource({
+				checkpoint: await checkpoint(),
 				intervalMs: 5,
 				onError: () => {},
 				poll: () => {

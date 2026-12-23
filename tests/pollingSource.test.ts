@@ -1,3 +1,4 @@
+import { checkpoint } from './checkpointFixture';
 import { describe, expect, test } from 'bun:test';
 import {
 	createPollingChangeSource,
@@ -53,7 +54,7 @@ describe('parseOutboxRow', () => {
 });
 
 describe('createPollingChangeSource', () => {
-	test('drains the backlog on start and advances past malformed rows', async () => {
+	test('drains a validated backlog with increasing non-contiguous sequences', async () => {
 		const log: OutboxRow[] = [
 			{
 				seq: 1,
@@ -61,7 +62,6 @@ describe('createPollingChangeSource', () => {
 				op: 'insert',
 				payload: { id: 1, name: 'a' }
 			},
-			{ seq: 2, tbl: 'items', op: 'bogus', payload: { id: 9 } }, // skipped
 			{
 				seq: 3,
 				tbl: 'items',
@@ -72,6 +72,7 @@ describe('createPollingChangeSource', () => {
 		const emitted: { table: string; change: RowChange<unknown> }[] = [];
 		let watermark = 0;
 		const source = createPollingChangeSource({
+			checkpoint: await checkpoint(),
 			intervalMs: 5,
 			poll: (since) => log.filter((row) => row.seq > since),
 			onProcessed: (upto) => {
@@ -94,7 +95,6 @@ describe('createPollingChangeSource', () => {
 				change: { op: 'update', row: { id: 1, name: 'b' } }
 			}
 		]);
-		// cursor advances past the skipped row, so it never re-polls it.
 		expect(watermark).toBe(3);
 	});
 
@@ -125,6 +125,7 @@ describe('createPollingChangeSource', () => {
 			}
 		];
 		const source = createPollingChangeSource({
+			checkpoint: await checkpoint(),
 			intervalMs: 5,
 			poll: (since) => log.filter((row) => row.seq > since)
 		});
