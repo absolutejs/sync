@@ -22,6 +22,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: probe
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: fixture
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pprobe"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
       postgres:
         image: postgres:17
         env:
@@ -35,6 +48,7 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     env:
+      ABS_SYNC_TEST_MYSQL_URL: mysql://root:probe@127.0.0.1:3306/fixture
       ABS_SYNC_TEST_DATABASE_URL: postgres://postgres:probe@127.0.0.1:5432/sync
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -8,6 +8,49 @@
 					"kind": "breaking",
 					"migration": {
 						"manual": true,
+						"instruction": "Stop old writers and review the baseline offline. Replace notification, binlog and row-log helpers with createTransactionalCdc or revision triggers. Migrate listener-only sources to managed polling and live SSE to createCdcHandler. See README."
+					},
+					"summary": "Capture complete database transactions, reconcile verified table revisions and protect HTTP batch delivery across PostgreSQL, MySQL and SQLite.",
+					"symbols": [
+						"createSyncEngine",
+						"SyncEngineOptions",
+						"JournalBatch",
+						"createJournalConsumer",
+						"createCdcHandler",
+						"createTransactionalCdc",
+						"createTableRevisionSource",
+						"createPostgresTableRevisionSource",
+						"PostgresTableRevisionSourceOptions",
+						"syncCdc",
+						"SyncCdcOptions",
+						"postgresChangeSource",
+						"postgresNotifyTrigger",
+						"parseNotification",
+						"ParsedNotification",
+						"PostgresChangeSourceOptions",
+						"PostgresNotifyTriggerOptions",
+						"mysqlBinlogChangeSource",
+						"normalizeBinlogEvent",
+						"mysqlChangelogSchema",
+						"sqliteChangelogSchema",
+						"MysqlBinlogChangeSourceOptions",
+						"BinlogRowEvent",
+						"MysqlChangelogOptions",
+						"SqliteChangelogOptions",
+						"createMysqlChangeJournal",
+						"createSqliteChangeJournal"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.11.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "breaking",
+					"migration": {
+						"manual": true,
 						"instruction": "Stop old writers, adopt a verified baseline and configure journal, journalTenant and verified sessions. Replace durable row streams with reviewed whole-batch consumers. See README."
 					},
 					"summary": "Recover missed cluster wakeups through protected transactional batches, refresh authorized views and fence consumer acknowledgements using the shared checkpoint contract.",

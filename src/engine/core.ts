@@ -242,3 +242,6 @@ export type {
 export { defineDocument } from './documents';
 
 export * from './journal';
+export * from './capture';
+export * from './http';
+export * from './revisions';

@@ -155,15 +155,12 @@ export const manifest = defineManifest<
 	],
 	lifecycle: [
 		{
-			/* Code-change step (v1 convention: no command): run the SQL from
-			 * postgresNotifyTrigger({ tables }) against your database, then
-			 * engine.connectSource(postgresChangeSource(...)). */
 			docsUrl:
 				'https://github.com/absolutejs/sync#live-collections--the-sync-engine-tier-3',
 			id: 'cdc-triggers',
 			idempotent: true,
 			kind: 'migration',
-			title: 'Optional: install Postgres notify triggers so writes that bypass mutations still go live (postgresNotifyTrigger + postgresChangeSource)',
+			title: 'Install table revisions for out-of-band writes and configure a reviewed schema baseline. For exact replay use createTransactionalCdc inside the source transaction.',
 			when: 'manual'
 		}
 	],

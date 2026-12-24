@@ -53,6 +53,7 @@ const loadElysia = (): typeof ElysiaType => {
 export type SyncCdcOptions = {
 	/** The engine whose change log this route streams. */
 	engine: SyncEngine;
+	synthetic: true;
 	/** Route path. Defaults to `/sync/cdc`. */
 	path?: string;
 	/** Heartbeat comment interval (ms) so idle proxies don't drop us. Default 25000. */
@@ -83,11 +84,16 @@ const encodeEvent = (
 };
 
 export const syncCdc = ({
+	synthetic,
 	engine,
 	path = '/sync/cdc',
 	heartbeatMs = 25_000,
 	maxBuffer = 10_000
 }: SyncCdcOptions) => {
+	if (synthetic !== true || engine.managedSessions)
+		throw Error(
+			'Legacy row SSE is restricted to offline fixtures. Mount createCdcHandler instead.'
+		);
 	const Elysia = loadElysia();
 	return new Elysia({ name: '@absolutejs/sync/cdc' }).get(path, (context) => {
 		const lastEventId = context.request.headers.get('last-event-id');

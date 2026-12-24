@@ -125,7 +125,7 @@ const readEvents = async (
 describe('syncCdc', () => {
 	test('streams committed changes as SSE events with id + event + data', async () => {
 		const engine = setup();
-		const app = new Elysia().use(syncCdc({ engine }));
+		const app = new Elysia().use(syncCdc({ synthetic: true, engine }));
 		await engine.runMutation('add', { id: 1, n: 1 }, {});
 		await engine.runMutation('add', { id: 2, n: 2 }, {});
 
@@ -148,7 +148,7 @@ describe('syncCdc', () => {
 
 	test('resumes from ?since= query param', async () => {
 		const engine = setup();
-		const app = new Elysia().use(syncCdc({ engine }));
+		const app = new Elysia().use(syncCdc({ synthetic: true, engine }));
 		await engine.runMutation('add', { id: 1, n: 1 }, {});
 		await engine.runMutation('add', { id: 2, n: 2 }, {});
 		await engine.runMutation('add', { id: 3, n: 3 }, {});
@@ -166,7 +166,7 @@ describe('syncCdc', () => {
 
 	test('resumes from Last-Event-ID header (EventSource auto-reconnect)', async () => {
 		const engine = setup();
-		const app = new Elysia().use(syncCdc({ engine }));
+		const app = new Elysia().use(syncCdc({ synthetic: true, engine }));
 		await engine.runMutation('add', { id: 1, n: 1 }, {});
 		await engine.runMutation('add', { id: 2, n: 2 }, {});
 
@@ -207,7 +207,7 @@ describe('syncCdc', () => {
 			await engine.runMutation('add', { id: i, n: i }, {});
 		}
 
-		const app = new Elysia().use(syncCdc({ engine }));
+		const app = new Elysia().use(syncCdc({ synthetic: true, engine }));
 		const { url } = startServer(app);
 		const response = await fetch(`${url}/sync/cdc?since=1`, {
 			headers: { accept: 'text/event-stream' }

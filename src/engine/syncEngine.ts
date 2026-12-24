@@ -949,6 +949,7 @@ export type SyncEngineOptions = {
 	/** Resolve from authenticated server state on each access. */
 	journalTenant?: (ctx: unknown) => string | Promise<string>;
 	journalPollMs?: number;
+	revisions?: import('./revisions').TableRevisionSource;
 	/** Derive the current binding independently from authenticated context. */
 	sessionKey?: (ctx: unknown) => string | Promise<string>;
 	/** Required on managed engines. Resolve permission for this exact operation using current host state. */
@@ -1591,6 +1592,13 @@ export const createSyncEngine = (
 		`i${Math.random()}`;
 	let clusterBus: ClusterBus | undefined;
 	const journal = options.journal;
+	if (
+		options.revisions &&
+		(!journal ||
+			journal.tenant !== options.revisions.tenant ||
+			journal.stream !== options.revisions.stream)
+	)
+		throw Error('Revision feed must match tenant journal');
 	if (
 		journal &&
 		(!options.sessionKey ||
@@ -3917,7 +3925,8 @@ export const createSyncEngine = (
 						bus,
 						instanceId,
 						refreshReplica,
-						clearReplica
+						clearReplica,
+						options.revisions
 					);
 				} catch (error) {
 					currentConnection = undefined;
