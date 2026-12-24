@@ -1,7 +1,7 @@
 import { checkpoint } from './checkpointFixture';
 import { describe, expect, test } from 'bun:test';
 import { createHealthChecker } from '@absolutejs/health';
-import { postgresChangeSource } from '../src/adapters/postgres';
+
 import { createInMemoryClusterBus } from '../src/engine/cluster';
 import { defineMutation } from '../src/engine/mutation';
 import { createPollingChangeSource } from '../src/engine/pollingSource';
@@ -10,31 +10,6 @@ import { createSyncEngine } from '../src/engine/syncEngine';
 import { createSyncHealthChecks } from '../src/health';
 
 type Task = { id: number };
-
-/* A NOTIFY channel in memory: what is sent reaches every listener, unless
- * the connection was cut. */
-const channelHub = () => {
-	const listeners = new Set<(payload: string) => void>();
-	const hub = {
-		cut: false,
-		listen: async (
-			_channel: string,
-			onNotify: (payload: string) => void
-		) => {
-			listeners.add(onNotify);
-			return () => {
-				listeners.delete(onNotify);
-			};
-		},
-		notify: async (_channel: string, payload: string) => {
-			if (hub.cut) return;
-			queueMicrotask(() => {
-				for (const listener of listeners) listener(payload);
-			});
-		}
-	};
-	return hub;
-};
 
 const engineWith = (options: Parameters<typeof createSyncEngine>[0] = {}) => {
 	const engine = createSyncEngine({ ...options, syntheticCluster: true });
@@ -69,73 +44,6 @@ describe('sync_feed', () => {
 		expect(await run(checks, 'sync_feed')).toMatchObject({
 			status: 'pass'
 		});
-	});
-
-	test('a Postgres source proves its LISTEN with a heartbeat that is never a change', async () => {
-		const engine = engineWith();
-		const hub = channelHub();
-		await engine.connectSource(
-			postgresChangeSource({ listen: hub.listen, notify: hub.notify })
-		);
-		const checks = createSyncHealthChecks(engine, {
-			graceMs: 0,
-			probeEveryMs: 0
-		});
-		const healthy = await run(checks, 'sync_feed');
-		expect(healthy.status).toBe('pass');
-		expect(healthy.message).toContain('heartbeat came back');
-		expect(engine.metrics().source.changesReceived).toBe(0);
-		expect(engine.metrics().version).toBe(0);
-
-		// The connection drops without anyone calling stop: quiet looks the
-		// same, but the heartbeat does not come back.
-		hub.cut = true;
-		const checksShort = createSyncHealthChecks(engine, {
-			graceMs: 0,
-			probeEveryMs: 0,
-			probeTimeoutMs: 30
-		});
-		const broken = await run(checksShort, 'sync_feed');
-		expect(broken.status).toBe('fail');
-		expect(broken.message).toBe(
-			'postgres:absolute_sync: heartbeat failed: it doesn’t answer in time'
-		);
-		expect(engine.metrics().source.sources[0]?.lastError).toBe(
-			'timed out: the heartbeat NOTIFY did not come back on LISTEN'
-		);
-	});
-
-	test('a fresh process is given its grace, and says what it would be', async () => {
-		const engine = engineWith();
-		const hub = channelHub();
-		hub.cut = true;
-		await engine.connectSource(
-			postgresChangeSource({ listen: hub.listen, notify: hub.notify })
-		);
-		const checks = createSyncHealthChecks(engine, {
-			graceMs: 60_000,
-			probeEveryMs: 0,
-			probeTimeoutMs: 20
-		});
-		const early = await run(checks, 'sync_feed');
-		expect(early.status).toBe('pass');
-		expect(early.message).toStartWith('starting:');
-		expect(early.observed).toMatchObject({ wouldBe: 'fail' });
-	});
-
-	test('a source without a way to test it says so instead of guessing from silence', async () => {
-		const engine = engineWith();
-		await engine.connectSource(
-			postgresChangeSource({ listen: channelHub().listen })
-		);
-		const result = await run(
-			createSyncHealthChecks(engine, { graceMs: 0 }),
-			'sync_feed'
-		);
-		expect(result.status).toBe('pass');
-		expect(result.message).toBe(
-			'connected; not testable end to end: postgres:absolute_sync'
-		);
 	});
 
 	test('a polling source that keeps failing is not receiving', async () => {

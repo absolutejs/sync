@@ -75,10 +75,10 @@ describe('browser entries', () => {
 		const browser = await import('../src/engine/browser');
 		expect(Object.keys(browser).sort()).toEqual(Object.keys(server).sort());
 		const engine = server.createSyncEngine();
-		expect(() => browser.syncCdc({ engine })).toThrow(
+		expect(() => browser.syncCdc({ engine, synthetic: true })).toThrow(
 			'runs only on the server'
 		);
-		expect(server.syncCdc({ engine })).toBeDefined();
+		expect(server.syncCdc({ engine, synthetic: true })).toBeDefined();
 	});
 });
 
@@ -88,13 +88,18 @@ test('client wire types do not pull server declarations into mobile builds', asy
 		if (seen.has(file)) return;
 		seen.add(file);
 		const source = await Bun.file(file).text();
-		for (const [, path] of source.matchAll(/\bfrom\s+['"](\.[^'"]+)['"]/g)) {
+		for (const [, path] of source.matchAll(
+			/\bfrom\s+['"](\.[^'"]+)['"]/g
+		)) {
 			if (!path) continue;
 			const next = new URL(path + '.ts', Bun.pathToFileURL(file));
-			if (await Bun.file(next).exists()) await visit(Bun.fileURLToPath(next));
+			if (await Bun.file(next).exists())
+				await visit(Bun.fileURLToPath(next));
 		}
 	};
 	await visit(import.meta.dir + '/../src/client/index.ts');
 	expect([...seen].some((s) => s.endsWith('/engine/frames.ts'))).toBe(true);
-	expect([...seen].filter((s) => /\/(syncEngine|connection|plugin)\.ts$/.test(s))).toEqual([]);
+	expect(
+		[...seen].filter((s) => /\/(syncEngine|connection|plugin)\.ts$/.test(s))
+	).toEqual([]);
 });

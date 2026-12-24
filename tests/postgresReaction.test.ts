@@ -1,7 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { expect, test } from 'bun:test';
 import { createPostgresSignalReaction } from '../src/adapters/postgres/reaction';
-import { createPostgresTableRevisionSource } from '../src/adapters/postgres/revisions';
 
 /* A durable "pending work" store the reaction drains, with SKIP LOCKED-like
  * claiming: claimed work is invisible to further claims until released. */
@@ -137,49 +135,4 @@ test('signals during a pass run one more pass, not one per signal', async () => 
 	// start's pass claims [a] then [], then one coalesced extra pass claims [].
 	expect(passes).toBe(3);
 	await reaction.stop();
-});
-
-test('the revision source can run with no timer, catching up when the listener (re)connects', async () => {
-	// Other suites can have active timers in this process. Attribute timers only
-	// to this revision source and the asynchronous work it starts.
-	const observed = new AsyncLocalStorage<boolean>();
-	const originalSetTimeout = globalThis.setTimeout;
-	let timers = 0;
-	globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
-		if (observed.getStore()) timers++;
-		return originalSetTimeout(...args);
-	}) as typeof setTimeout;
-	try {
-		await observed.run(true, async () => {
-			let wake = () => {};
-			let revision = '1';
-			const seen: string[] = [];
-			const source = createPostgresTableRevisionSource({
-				listen: async (_channel, fn) => {
-					wake = fn;
-					return () => {};
-				},
-				read: async () => [{ revision, table: 'ci_runs' }],
-				reconcileMs: false
-			});
-			await source.start(async (_table, change) => {
-				seen.push((change.row as { revision: string }).revision);
-			});
-			revision = '2';
-			wake();
-			await Bun.sleep(0);
-			await Bun.sleep(0);
-			expect(seen).toEqual(['1', '2']);
-			expect(timers).toBe(0);
-			await source.stop();
-		});
-	} finally {
-		globalThis.setTimeout = originalSetTimeout;
-	}
-	expect(() =>
-		createPostgresTableRevisionSource({
-			read: async () => [],
-			reconcileMs: false
-		})
-	).toThrow('needs a listen');
 });

@@ -6,6 +6,7 @@ import {
 } from './checkpoint';
 
 export type JournalBatch = {
+	schemaRevision?: string;
 	changes: ClusterChange[];
 	invalidations: string[];
 };
@@ -26,6 +27,10 @@ export function assertSequence(n: number) {
 }
 export function validateJournalBatch(batch: JournalBatch) {
 	if (
+		(batch.schemaRevision !== undefined &&
+			(typeof batch.schemaRevision !== 'string' ||
+				!batch.schemaRevision.trim() ||
+				batch.schemaRevision.length > 200)) ||
 		!Array.isArray(batch.changes) ||
 		!Array.isArray(batch.invalidations) ||
 		!(batch.changes.length + batch.invalidations.length) ||
@@ -76,6 +81,26 @@ export function createJournalConsumer<Tx>(
 	}
 	return Object.freeze({
 		inspect: checkpoint.read,
+		async available() {
+			const row = await checkpoint.read();
+			await bounds(row.accepted);
+			return !row.pending && (await journal.bounds()).head > row.accepted;
+		},
+		async acknowledge(attempt: string, sequence: number) {
+			assertSequence(sequence);
+			if (!attempt?.trim()) throw Error('Missing claim');
+			const row = await checkpoint.read();
+			if (row.last === attempt && row.accepted === sequence) return;
+			if (
+				row.pending?.id !== attempt ||
+				row.pending.kind !== 'work' ||
+				sequence !== row.accepted + 1 ||
+				(row.pending.payload as { sequence: number }).sequence !==
+					sequence
+			)
+				throw Error('Expected exact journal attempt');
+			await checkpoint.finish(attempt, sequence);
+		},
 		async review(input: SyncReview<number>) {
 			const d = structuredClone(input);
 			if (d.action === 'adopt' || d.action === 'resync') {
@@ -103,6 +128,11 @@ export function createJournalConsumer<Tx>(
 			if (batch.sequence !== row.accepted + 1)
 				throw Error('Journal gap requires reviewed resync');
 			validateJournalBatch(batch);
+			if (
+				batch.schemaRevision !== undefined &&
+				batch.schemaRevision !== configuration
+			)
+				throw Error('Journal schema requires reviewed resync');
 			const claim = await checkpoint.begin(row.revision, {
 				sequence: batch.sequence
 			});

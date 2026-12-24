@@ -383,10 +383,7 @@ const orders = createCollection(
   incrementally (only the changed rows move). Joins/aggregations and filters the
   matcher can't evaluate fall back to a correct re-hydrate. `createAggregate`
   (`/engine`) maintains `count`/`sum`/`avg`/`min`/`max` + `groupBy` incrementally.
-- **Out-of-band writes.** Writes that bypass mutations are caught by a
-  `ChangeSource` — e.g. `postgresChangeSource` (`/postgres`) over `LISTEN/NOTIFY`,
-  wired with `engine.connectSource(...)` and the trigger SQL from
-  `postgresNotifyTrigger`.
+- **Out-of-band writes.** Use [verified table revisions or exact batches](#cdc-migration-in-411).
 - **Offline & local-first.** Pending mutations replay on reconnect; pass `storage`
   (e.g. `localStorageMutationStorage`) to let unconfirmed writes survive a reload.
   Pass `cache` (`localStorageCollectionCache` or `indexedDbCollectionCache`) to
@@ -812,28 +809,63 @@ For live editors use the [managed document guide](docs/documents-49.md). Pure CR
 | `compact(state)` / `tombstoneCount(state)` | Local compaction retains retired IDs. Use reviewed generation transitions in live documents. |
 | `CrdtText<State>` / `TextCrdtAdapter<State>` | The pluggable collaborative-text contract. `rgaText` is the first-party (zero-dep) backend; swap in an adapter from the `sync-adapters` repo (e.g. `@absolutejs/sync-yjs`, which wraps the Yjs staple) behind the same call sites.                                                                                                                                                                  |
 
-### `@absolutejs/sync/postgres`
+## CDC migration in 4.11
 
-| Export                                                       | What it is                                                       |
-| ------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `postgresChangeSource({ listen, channel?, parse? })`         | CDC `ChangeSource` over `LISTEN/NOTIFY` (bring your own client). |
-| `postgresNotifyTrigger({ tables, channel?, functionName? })` | SQL to install the notify triggers (run once).                   |
+**Breaking within 4.x.** Stop old writers, replicas and consumers. Inventory old trigger names and disable the old triggers offline. Preserve outstanding rows for independent review. A notification, an auto-increment watermark or a binlog row does not prove a complete commit. Verify a consistent baseline with writers stopped. Use new stream identities where history is uncertain. Keep old queues quarantined until reconciled.
 
-### `@absolutejs/sync/mysql`
+### Exact replay for controlled writers
 
-| Export                                                       | What it is                                                                  |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `mysqlChangelogSchema({ tables, changelogTable?, prefix? })` | SQL to install the changelog table + triggers (run once).                   |
-| `createPollingChangeSource({ poll, ... })`                   | Tail the changelog (re-exported from the engine).                           |
-| `mysqlBinlogChangeSource({ subscribe, normalize? })`         | Higher-throughput CDC over the binlog (bring your own reader, e.g. zongji). |
-| `normalizeBinlogEvent(event)`                                | Pure: a binlog row event → engine changes.                                  |
+Apply the journal migration from the corresponding database subpath. MySQL and SQLite migrations return arrays. Execute each complete statement separately, including trigger bodies. PostgreSQL accepts a SQL script.
 
-### `@absolutejs/sync/sqlite`
+| Database | Journal migration | Factory | Refetch migration |
+| --- | --- | --- | --- |
+| PostgreSQL | postgresChangeJournalMigration | createPostgresChangeJournal | postgresTableRevisionsMigration |
+| MySQL | mysqlChangeJournalMigration | createMysqlChangeJournal | mysqlTableRevisionsMigration |
+| SQLite | sqliteChangeJournalMigration | createSqliteChangeJournal | sqliteTableRevisionsMigration |
 
-| Export                                                        | What it is                                                |
-| ------------------------------------------------------------- | --------------------------------------------------------- |
-| `sqliteChangelogSchema({ tables, changelogTable?, prefix? })` | SQL to install the changelog table + triggers (run once). |
-| `createPollingChangeSource({ poll, ... })`                    | Tail the changelog (re-exported from the engine).         |
+Use a dedicated tenant journal with authenticated encryption and a host transaction adapter. Its query method accepts a transaction, SQL and parameters and returns rows. MySQL and SQLite use positional question marks. Use InnoDB, strict SQL mode and a single connection per transaction. Serialize use of a dedicated SQLite writer and explicitly await the callback before committing with BEGIN IMMEDIATE. Never wrap an asynchronous callback in a synchronous transaction helper. Roll back on every error.
+
+```ts
+const capture = createTransactionalCdc({
+  journal, schemaRevision, verifySchema, keys: { items: ['id'] }
+})
+await db.transaction(async tx => {
+  const writes = await updateAndReturnImages(tx)
+  await capture(tx, writes, invalidatedSessionKeys)
+})
+engine.wakeJournal()
+```
+
+Supply one complete array of trusted table, before and after images in commit order. Omit before for inserts and after for deletes. Use JSON-safe projections and string or safe integer key fields. Key changes produce deletion and insertion in that batch. Verify the actual schema under the transaction's migration lock. Bind the consumer configuration to the reviewed schema revision. Avoid double recording writes already captured by managed engine actions.
+
+### Refetch for other writers
+
+Install revision triggers on each watched table. PostgreSQL covers TRUNCATE. MySQL TRUNCATE and operations that bypass row triggers require an offline maintenance barrier and verified resync. Use DELETE for live removal. SQLite DELETE and ordinary MySQL row writes update the revision inside the source transaction. Keep the registry protected against independent resets. Check installed trigger definitions, watched columns and key definitions as part of each trusted schema read. Block incompatible migrations until review.
+
+```ts
+const revisions = createTableRevisionSource({
+  scope: {tenant, source: replicaFeedId, target: journal.stream,
+          account, configuration: schemaRevision},
+  tables: ['items'], read, listen, store, authorize, verifyReview
+})
+await revisions.review({action: 'adopt', accepted: verifiedSnapshot,
+  expected: 0, workersStopped: true, actor, evidence})
+const engine = createSyncEngine({
+  journal, revisions, journalTenant, journalPollMs: 1000,
+  sessionKey, authorizeSession, durableMutations
+})
+await engine.connectCluster(bus)
+```
+
+Import these helpers from @absolutejs/sync/engine. Each replica needs a stable unique checkpoint identity and a protected durable store. Adopt once offline. Return a complete consistent snapshot from read with schemaRevision and rows containing table and unsigned decimal revision strings. Resolve the revision from actual database metadata and the approved migration record. Optional listen receives the channel, wake and degraded callbacks. Wake on reconnect and report listener loss. Monitor revisions.state() separately from the cluster probe. Bounded polling continues if listening fails. A missed wake only delays the next authorized refetch. Revisions coalesce changes and carry no row history.
+
+On a blocked scan stop writers and replicas. Inspect the protected checkpoint. Verify the entire new baseline independently. Use review with actor, evidence, workersStopped, accepted snapshot and expected checkpoint revision. Use exclude with the exact pending attempt for an invalid scan, confirm after independently rebuilding an interrupted refresh, or resync with no pending attempt. Change the stream identity and adopt a fresh baseline for incompatible history. Never silently reset counters. Register each collection's dependencies and enforce current access on every authoritative read.
+
+### HTTP subscribers
+
+Mount createCdcHandler({resolve, recheck, intervalMs}) on a dedicated HTTPS route. Authenticate and verify origin, CSRF and operation in resolve(request, operation). Return only the caller's bound journal consumer with verified whole-stream access. Recheck the same binding in recheck(request, feed, operation). GET sends only SSE wake events and heartbeat comments. Reconnect without a cursor. POST with X-Sync-Operation set to claim returns one whole batch plus its attempt or 204. Commit the batch before POST with X-Sync-Operation set to ack and the exact X-Sync-Attempt and X-Sync-Sequence headers. A lost claim stays pending for review. Acknowledge the same attempt again after a lost response. A 403 may mean authorization or a blocked claim. Do not automatically repeat effects.
+
+Removed postgresChangeSource, postgresNotifyTrigger, parseNotification, mysqlBinlogChangeSource, normalizeBinlogEvent, mysqlChangelogSchema and sqliteChangelogSchema. The old syncCdc SSE row route requires synthetic mode in offline fixtures. Replace listener-only reconciliation and engine.connectSource for table revisions with the revisions engine option. Standalone polling remains available for host-managed ordered input.
 
 ### `@absolutejs/sync/drizzle` and `@absolutejs/sync/prisma`
 
@@ -879,30 +911,7 @@ principal. Arguments and results must be JSON values (an undefined result is als
 supported); serialize dates explicitly. Retain receipts for the full possible
 client replay horizon. Authorization must still be checked on every invocation.
 
-`postgresTableRevisionsMigration(tables)` installs statement triggers and a
-bounded table-revision registry. `createPostgresTableRevisionSource({ read,
-listen?, reconcileMs?, onError? })` reads `{ table, revision: string }` metadata
-and uses optional LISTEN wakeups plus periodic reconciliation for missed signals.
-Use an unpooled connection for LISTEN where required by your database provider.
-No source row payloads or credentials enter the feed. Declare all domain and
-permission tables in a collection's `tables` dependencies, and recheck current
-access in `hydrate`. For Drizzle collections, set `drizzleCollection({ mode: 'refetch', ... })`
-to omit the incremental matcher while retaining the same scoped query and
-authorization. This also keeps projected/private columns out of emitted rows.
-The default remains `mode: 'incremental'` for full domain-row change feeds.
-
-This adapter is for **refetch collections only**: it emits
-revision markers, not domain rows. The engine computes and delivers row diffs;
-it does not ask browsers to poll. For large collections use a row-level CDC
-adapter and scoped incremental matching instead. Revisions serialize concurrent
-writes per table; transactions touching several tables should use consistent
-write order and normal database deadlock handling. Migrations belong to deployment,
-never application request handling. Provide `onError` for operational visibility.
-
-Pass `reconcileMs: false` to drop the periodic re-read entirely when your
-`listen` also calls `wake` whenever the connection is (re)established (Bun SQL:
-`sql.listen(channel, wake, wake)`): a reconnect is then the catch-up, and nothing
-runs on a timer.
+See [CDC migration](#cdc-migration-in-411) for verified table revisions.
 
 ### Server reactions without timers
 
@@ -1029,14 +1038,6 @@ described checks for the engine. A status page reads them from
 import { createHealthChecker, healthPlugin } from "@absolutejs/health"
 import { createSyncHealthChecks } from "@absolutejs/sync/health"
 
-await engine.connectSource(
-  postgresChangeSource({
-    listen: async (channel, onNotify) =>
-      (await sql.listen(channel, onNotify)).unlisten,
-    notify: (channel, payload) => sql.notify(channel, payload),
-  }),
-)
-
 app.use(
   healthPlugin(
     createHealthChecker({
@@ -1067,8 +1068,7 @@ app.use(
 A quiet feed is healthy. `sync_feed` never reads silence as an outage:
 each source proves it still delivers with a heartbeat through the same path
 (a NOTIFY heard on LISTEN, a poll that completed) and heartbeats are never
-emitted as changes. Give `postgresChangeSource` a `notify` function to make it
-testable. Without one, the check can only report whether it is connected. Probes run at most
+emitted as changes. Monitor revisions.state() for journal-backed feeds. Probes run at most
 every 30 seconds and the answer is reused in between. A check that cannot
 know yet passes for the first two minutes after start and reports what it
 would have said.

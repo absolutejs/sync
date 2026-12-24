@@ -1,3 +1,4 @@
+import type { TableRevisionSource } from './revisions';
 import type { ClusterBus } from './cluster';
 import {
 	assertSequence,
@@ -12,7 +13,8 @@ export async function followJournal(
 	bus: ClusterBus,
 	origin: string,
 	refresh: (batch: JournalBatch, current: () => boolean) => Promise<void>,
-	clear: () => void
+	clear: () => void,
+	revisions?: TableRevisionSource
 ) {
 	if (!Number.isSafeInteger(pollMs) || pollMs < 10 || pollMs > 30000)
 		throw Error('Invalid journal poll interval');
@@ -28,6 +30,7 @@ export async function followJournal(
 		position = undefined;
 		clear();
 	};
+	const revisionConnection = revisions?.connect(() => void poll());
 	async function drain(token: number) {
 		const current = () => !stopped && token === epoch;
 		if (position === undefined) {
@@ -38,6 +41,21 @@ export async function followJournal(
 			if (floor > head) throw Error('Journal gap');
 			position = head;
 		}
+		await revisionConnection?.reconcile(
+			(tables) =>
+				refresh(
+					{
+						changes: tables.map((table) => ({
+							table,
+							change: { op: 'update', row: {} }
+						})),
+						invalidations: []
+					},
+					current
+				),
+			current
+		);
+		if (!current()) return;
 		for (let n = 0; n < 64 && current(); n++) {
 			const batch = await journal.next(position);
 			if (!current()) return;
@@ -46,6 +64,14 @@ export async function followJournal(
 				return;
 			}
 			validateJournalBatch(batch);
+			if (
+				revisions &&
+				batch.schemaRevision !== undefined &&
+				batch.schemaRevision !== revisions.schemaRevision
+			) {
+				await revisionConnection?.block();
+				throw Error('CDC schema mismatch');
+			}
 			if (batch.sequence !== position + 1) throw Error('Journal gap');
 			await refresh(batch, current);
 			if (!current()) return;
@@ -87,6 +113,7 @@ export async function followJournal(
 	await poll();
 	if (!ready) {
 		stopped = true;
+		revisionConnection?.stop();
 		clearInterval(timer);
 		throw Error('Journal not ready');
 	}
@@ -103,6 +130,7 @@ export async function followJournal(
 		},
 		stop: () => {
 			stopped = true;
+			revisionConnection?.stop();
 			clearInterval(timer);
 			reset();
 		}
