@@ -1,5 +1,10 @@
 import { expect } from 'bun:test';
-import { createTransactionalCdc, type ChangeJournal } from '../src/engine';
+import {
+	captureMigrationInventory,
+	reconcileOnlineMigration,
+	createTransactionalCdc,
+	type ChangeJournal
+} from '../src/engine';
 import type { JournalDatabase } from '../src/adapters/sqlJournal';
 
 export const auth = () => {
@@ -54,7 +59,28 @@ export async function exercise<T>(
 		{ id: 3 },
 		{ id: 4 }
 	]);
+	const scan = (sequence: number, ids: number[]) =>
+		captureMigrationInventory({
+			tenant: journal.tenant,
+			stream: journal.stream,
+			sequence,
+			schema,
+			tables: [{ name: 'items', key: ['id'] }],
+			maxRows: 10,
+			read: async () => ids.map((id) => ({ id }))
+		});
+	const config = {
+		baseline: await scan(0, [1]),
+		journal,
+		maxBatches: 5,
+		fence: async () => (await journal.bounds()).head,
+		scan: () => scan(1, [3, 4])
+	};
+	expect((await reconcileOnlineMigration(config)).digest).toBe(
+		(await config.scan()).digest
+	);
 	await journal.trim(1);
+	await expect(reconcileOnlineMigration(config)).rejects.toThrow();
 	await expect(journal.next(0)).rejects.toThrow();
 	expect(await journal.next(1)).toBeNull();
 }

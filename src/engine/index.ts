@@ -8,3 +8,4 @@
 export * from './core';
 export { syncCdc } from './cdc';
 export type { SyncCdcOptions } from './cdc';
+export * from './migration';
