@@ -44,8 +44,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe('horizontal scale (cluster bus)', () => {
 	test('a change on one instance reaches subscribers on another', async () => {
 		const bus = createInMemoryClusterBus();
-		const a = createSyncEngine();
-		const b = createSyncEngine();
+		const a = createSyncEngine({ syntheticCluster: true });
+		const b = createSyncEngine({ syntheticCluster: true });
 		a.register(itemsCollection());
 		b.register(itemsCollection());
 		await a.connectCluster(bus);
@@ -70,8 +70,8 @@ describe('horizontal scale (cluster bus)', () => {
 
 	test('mutations fan out across instances', async () => {
 		const bus = createInMemoryClusterBus();
-		const a = createSyncEngine();
-		const b = createSyncEngine();
+		const a = createSyncEngine({ syntheticCluster: true });
+		const b = createSyncEngine({ syntheticCluster: true });
 		for (const engine of [a, b]) {
 			engine.register(itemsCollection());
 			engine.registerMutation(
@@ -98,7 +98,7 @@ describe('horizontal scale (cluster bus)', () => {
 
 	test('an instance does not double-apply its own broadcast', async () => {
 		const bus = createInMemoryClusterBus();
-		const a = createSyncEngine();
+		const a = createSyncEngine({ syntheticCluster: true });
 		a.register(itemsCollection());
 		await a.connectCluster(bus);
 
@@ -116,8 +116,8 @@ describe('horizontal scale (cluster bus)', () => {
 
 	test('after disconnect, changes no longer fan out', async () => {
 		const bus = createInMemoryClusterBus();
-		const a = createSyncEngine();
-		const b = createSyncEngine();
+		const a = createSyncEngine({ syntheticCluster: true });
+		const b = createSyncEngine({ syntheticCluster: true });
 		a.register(itemsCollection());
 		b.register(itemsCollection());
 		await a.connectCluster(bus);

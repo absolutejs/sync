@@ -7,7 +7,7 @@ type Task = { id: number; title: string };
 
 const makeEngine = (instanceId: string) => {
 	const store = new Map<number, Task>();
-	const engine = createSyncEngine({ instanceId });
+	const engine = createSyncEngine({ syntheticCluster: true, instanceId });
 	engine.registerReader('tasks', { all: () => [...store.values()] });
 	engine.registerWriter<Task>('tasks', {
 		delete: (row) => {

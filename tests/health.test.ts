@@ -37,7 +37,7 @@ const channelHub = () => {
 };
 
 const engineWith = (options: Parameters<typeof createSyncEngine>[0] = {}) => {
-	const engine = createSyncEngine(options);
+	const engine = createSyncEngine({ ...options, syntheticCluster: true });
 	const store = new Map<number, Task>();
 	engine.registerReader('tasks', { all: () => [...store.values()] });
 	engine.registerWriter<Task>('tasks', {

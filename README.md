@@ -52,6 +52,7 @@ import { createPostgresClusterBus } from '@absolutejs/sync-bus-pg';
 
 const managedSync = createPlatformSyncRuntime({
 	clusterBus: createPostgresClusterBus({ sql }),
+ engineOptions: { journal, journalTenant, sessionKey, authorizeSession, durableMutations },
 	packs: [createCommentsPack({ store: commentsStore })],
 	resolveContext: (request) => authenticate(request)
 });
@@ -948,10 +949,9 @@ together. Do not list both `tasks` and `public.tasks` for the same table.
 
 Run `absolute doctor --sync --production` or
 `bunx @absolutejs/doctor --sync --production` with Doctor 0.17.
-The in-memory cluster bus connects engines in one process. For multiple
+Sync 4.10 requires the [transactional journal migration](#transactional-clusters-in-410) before connecting a live bus. The in-memory cluster bus connects engines in one process. For multiple
 processes, connect each engine to the same Redis or PostgreSQL cluster
-channel. Use a distinct, stable instanceId per engine to preserve resume
-cursors across restarts. Doctor checks direct engine calls and the optional
+channel. Use a distinct, stable instanceId per engine for diagnostics. Doctor checks direct engine calls and the optional
 platform clusterBus. A push-only platform runtime cannot join a cluster.
 
 Pass adapter values such as `rgaText` and `yjsText` directly to
@@ -1165,3 +1165,43 @@ Call `await session.logout()` before switching accounts. It closes same-runtime 
 ## Managed Sync 4.8
 
 Before upgrading a managed engine, stop writers and follow the [4.8 receipt review and session migration](docs/managed-48.md). This supersedes the 4.7 server wiring above.
+
+## Transactional clusters in 4.10
+
+**Breaking within 4.x.** Stop old writers and subscribers together. Isolate each tenant in a separate engine with a dedicated journal stream, authenticated bus channel and trusted readers. Rotate the stream identity on rebuild. A legacy cursor, change-log export or spill table cannot establish a complete transaction boundary. Discard replica caches and verify a fresh baseline offline. Do not mix old and new fleets. Standalone engines remain available. Direct bus rows require `syntheticCluster: true` in offline tests only.
+
+1. Apply `postgresChangeJournalMigration` from `@absolutejs/sync/postgres`, the receipt migration and `syncCheckpointMigration` from `@absolutejs/sync/engine` for durable consumers. Supply a host codec with authenticated encryption and retained decryption keys. Limit database access to the trusted worker. Use JSON-safe row projections within 10,000 changes and invalidations combined and 8 MiB per batch.
+2. Use the same transaction adapter for the journal, durable mutation runner and session fence. Keep all business writes in the supplied transaction and record every affected table through actions. For schedules provide a transaction. For other writers append one complete batch inside the business transaction and roll back on any error. A custom ChangeJournal must serialize commits per tenant and stream, return contiguous complete batches and throw on gaps or uncertain reads.
+3. Recheck tenant and permissions against current server state. Resolve reads from an authoritative snapshot at least as recent as the journal. Avoid lagging read replicas. Connect before accepting traffic. Polling defaults to one second and supports 10 to 30000 ms. Disconnect closes sessions. A gap, failed refresh or five-second poll timeout clears sessions. Reconnect with a fresh verified snapshot. Monitor capacity and tune retention for the slowest consumer.
+
+```ts
+const journal = createPostgresChangeJournal(db, { tenant, stream, codec })
+const engine = createSyncEngine({
+  journal, journalTenant, sessionKey, authorizeSession, durableMutations
+})
+const disconnect = await engine.connectCluster(bus)
+// Include the old verified session keys in the permission change.
+await db.transaction(async tx => {
+  await revoke(tx, oldKey)
+  await journal.append(tx, { invalidations: [oldKey], changes: [] })
+})
+engine.wakeJournal()
+```
+
+Local invalidateSession alone cannot notify other processes. Lost wakeups are recovered by polling. Live permission checks remain necessary throughout. Use opaque instance IDs and isolate probe traffic. Managed engines with journals reject direct applyChange, connectSource and row streams. Standalone streamChanges is for transient inspection only.
+
+```ts
+const feed = createJournalConsumer(journal, {
+  consumer, account, configuration, store, authorize, verifyReview
+})
+// Once offline, after verifying the snapshot matches this exact position
+await feed.review({ action: 'adopt', accepted: baseline, expected: 0,
+  workersStopped: true, actor, evidence })
+const work = await feed.claim()
+if (work) {
+  await commitEntireBatch(work.batch)
+  await work.acknowledge()
+}
+```
+
+Authorize each consumer for the whole stream, including invalidations. Use a stable consumer ID and protected createPostgresCheckpointStore. After interruption inspect the checkpoint and stop all workers. Confirm only an independently verified complete batch with its exact attempt, next sequence and expected checkpoint revision. Use repair only after proving no effect. Never skip a partly applied batch. After retention loss require reviewed resync against a new verified snapshot with the expected revision and evidence. Only trusted operators may call trim through a verified safe sequence. Acknowledgement records progress separately from downstream effects.

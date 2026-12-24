@@ -240,3 +240,5 @@ export type {
 	DocumentReview
 } from './documents';
 export { defineDocument } from './documents';
+
+export * from './journal';

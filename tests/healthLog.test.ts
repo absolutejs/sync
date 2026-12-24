@@ -31,7 +31,7 @@ const check = async (
 
 describe('a saved write is never written twice', () => {
 	test('a re-read that fails after the commit is recorded, not retried', async () => {
-		const engine = createSyncEngine();
+		const engine = createSyncEngine({ syntheticCluster: true });
 		const stored: Item[] = [];
 		let reads = 0;
 		engine.register(
@@ -93,7 +93,7 @@ describe('a saved write is never written twice', () => {
 
 describe('cluster bus', () => {
 	test('a publish that fails is recorded instead of escaping as an unhandled rejection', async () => {
-		const engine = createSyncEngine();
+		const engine = createSyncEngine({ syntheticCluster: true });
 		engine.register(
 			defineCollection<Item>({ hydrate: () => [], name: 'items' })
 		);
@@ -144,7 +144,7 @@ describe('classification', () => {
 
 describe('log checks', () => {
 	test('each part is judged by itself and the public sees no driver text', async () => {
-		const engine = createSyncEngine();
+		const engine = createSyncEngine({ syntheticCluster: true });
 		for (let index = 0; index < 3; index += 1)
 			recordSyncFailure(
 				'send',

@@ -269,3 +269,5 @@ export {
 	createPostgresDocumentStore,
 	postgresDocumentsMigration
 } from './documents';
+
+export * from './journal';

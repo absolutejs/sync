@@ -83,6 +83,7 @@ describe('platform Sync runtime', () => {
 		});
 		const runtime = createPlatformSyncRuntime({
 			clusterBus,
+			engineOptions: { syntheticCluster: true },
 			configuration,
 			packs: [pack]
 		});
