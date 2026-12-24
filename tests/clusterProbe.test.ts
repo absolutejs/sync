@@ -5,7 +5,11 @@ import {
 	type ClusterMessage
 } from '../src/engine/cluster';
 const make = (instanceId: string, respondToClusterProbes = true) =>
-	createSyncEngine({ instanceId, respondToClusterProbes });
+	createSyncEngine({
+		syntheticCluster: true,
+		instanceId,
+		respondToClusterProbes
+	});
 const plan = { expectedPeers: ['b'], timeoutMs: 30 };
 test('probes count identities and never create row changes', async () => {
 	const bus = createInMemoryClusterBus(),

@@ -78,6 +78,8 @@ import {
 	type ClusterProbeOptions,
 	type ClusterProbeReport
 } from './clusterProbe';
+import { followJournal } from './replica';
+import type { ChangeJournal, JournalBatch } from './journal';
 import type { ClusterBus } from './cluster';
 import {
 	recordSyncCall,
@@ -254,6 +256,7 @@ export type SyncEngine = {
 		end: () => void
 	) => () => void;
 	invalidateSession: (key: string) => void;
+	wakeJournal: () => void;
 	/** Register a collection definition (see {@link defineCollection}). */
 	register: <T, P = void, Ctx = CollectionContext>(
 		collection: CollectionDefinition<T, P, Ctx>
@@ -941,6 +944,11 @@ export type ReplayResult = {
 
 export type SyncEngineOptions = {
 	syntheticCollaboration?: true;
+	syntheticCluster?: true;
+	journal?: ChangeJournal<any>;
+	/** Resolve from authenticated server state on each access. */
+	journalTenant?: (ctx: unknown) => string | Promise<string>;
+	journalPollMs?: number;
 	/** Derive the current binding independently from authenticated context. */
 	sessionKey?: (ctx: unknown) => string | Promise<string>;
 	/** Required on managed engines. Resolve permission for this exact operation using current host state. */
@@ -1582,6 +1590,27 @@ export const createSyncEngine = (
 		globalThis.crypto?.randomUUID?.() ??
 		`i${Math.random()}`;
 	let clusterBus: ClusterBus | undefined;
+	const journal = options.journal;
+	if (
+		journal &&
+		(!options.sessionKey ||
+			typeof options.journalTenant !== 'function' ||
+			journal.durable !== true ||
+			options.syntheticCluster ||
+			!journal.tenant.trim() ||
+			!journal.stream.trim())
+	)
+		throw Error('A managed journal requires verified sessions');
+	let replica: Awaited<ReturnType<typeof followJournal>> | undefined;
+	const requireReplica = () => {
+		if (journal && !replica?.ready())
+			throw Error('Sync journal disconnected');
+	};
+	const requireStandalone = () => {
+		if (journal) throw Error('Use the transactional change journal');
+	};
+	const refreshers = new WeakMap<OnDiff, () => Promise<ViewDiff<unknown>>>();
+
 	const diagnostics = clusterDiagnostics(
 		instanceId,
 		options.respondToClusterProbes === true
@@ -1641,6 +1670,7 @@ export const createSyncEngine = (
 		// and serve cross-instance resume from their own log.
 		originVersion: number
 	) => {
+		if (journal) return;
 		const bus = clusterBus;
 		if (bus !== undefined && changes.length > 0) {
 			// A failed publish must not become an unhandled rejection (it
@@ -2179,12 +2209,15 @@ export const createSyncEngine = (
 		{ data: Snapshot; generation: number }
 	>();
 	const reactivePairs = async (
-		changes: ReactiveChange[]
+		changes: ReactiveChange[],
+		force = false
 	): Promise<[ActiveSubscription, ViewDiff<unknown>][]> => {
 		invalidateCacheForChanges(changes);
 		const at = version;
 		const work = [...reactiveSubs]
-			.filter((sub) => sub.busy || isReactiveAffected(sub, changes))
+			.filter(
+				(sub) => force || sub.busy || isReactiveAffected(sub, changes)
+			)
 			.map((sub) => {
 				sub.busy = true;
 				return { sub, generation: ++sub.generation };
@@ -2730,6 +2763,25 @@ export const createSyncEngine = (
 			key: definition.key as (row: unknown) => RowKey,
 			onDiff
 		};
+		if (journal && active.get(collection) === set) {
+			const state = {
+				key: subscription.key,
+				current: new Map(
+					op.rows().map((row) => [subscription.key(row), row])
+				)
+			};
+			refreshers.set(onDiff, async () => {
+				const next = await subscribeJoin(
+					collection,
+					definition,
+					params,
+					ctx,
+					() => {},
+					new Set()
+				);
+				return diffRerun(state, [...next.initial]);
+			});
+		}
 		set.add(subscription);
 
 		return {
@@ -2770,6 +2822,21 @@ export const createSyncEngine = (
 			key: definition.key as (row: unknown) => RowKey,
 			onDiff
 		};
+		if (journal) {
+			const state = {
+				key: subscription.key,
+				current: new Map(
+					initial.map((row) => [subscription.key(row), row])
+				)
+			};
+			refreshers.set(onDiff, async () =>
+				diffRerun(state, [
+					...(await definition.query
+						.instantiate(params, ctx)
+						.hydrate())
+				])
+			);
+		}
 		set.add(subscription);
 		return {
 			initial,
@@ -3010,6 +3077,9 @@ export const createSyncEngine = (
 		schedule?: ScheduleDefinition,
 		managed?: { dispatch: SyncDispatch; run: ManagedSyncOptions['run'] }
 	) => {
+		requireReplica();
+		if (journal && !runInTransaction)
+			throw Error('Journal schedules require transactions');
 		// A schedule reads unscoped and writes without permission checks (it's
 		// trusted server code); its writes emit as one live batch like a mutation.
 		let returned = false;
@@ -3046,6 +3116,11 @@ export const createSyncEngine = (
 				await run({ db, actions: guarded, occurrence: dispatch });
 				await guard();
 			} else await schedule!.run({ actions, db });
+			if (journal && buffered.length)
+				await journal.append(tx, {
+					changes: buffered,
+					invalidations: []
+				});
 			returned = true;
 			return buffered;
 		};
@@ -3068,7 +3143,8 @@ export const createSyncEngine = (
 					runInTransaction !== undefined
 						? await runInTransaction((tx) => runHandler(tx))
 						: await runHandler(undefined);
-				await fanOut(`schedule:${name}`, buffered);
+				if (journal) replica?.wake();
+				else await fanOut(`schedule:${name}`, buffered);
 				emitActivity({
 					type: 'schedule',
 					at: Date.now(),
@@ -3124,7 +3200,72 @@ export const createSyncEngine = (
 		}
 		throw lastError;
 	};
+	const clearReplica = () => {
+		permissionEpoch++;
+		cachedReruns.clear();
+		searchIndexes.clear();
+		for (const key of new Set([
+			...sessionWatchers.keys(),
+			...pendingChecks.keys()
+		]))
+			engine.invalidateSession(key);
+	};
+	const refreshReplica = async (
+		{ invalidations, changes }: JournalBatch,
+		current: () => boolean
+	) => {
+		permissionEpoch++;
+		cachedReruns.clear();
+		for (const key of invalidations) engine.invalidateSession(key);
+		if (!changes.length) return;
+		const at = ++version;
+		const affected = new Set<ActiveSubscription>();
+		for (const table of new Set(changes.map((c) => c.table)))
+			for (const sub of subscriptionsForTable(table)) affected.add(sub);
+		for (const entry of searchIndexes.values()) {
+			if (!changes.some((c) => c.table === entry.definition.table))
+				continue;
+			const index = entry.definition.index();
+			for (const row of await entry.definition.source()) index.add(row);
+			if (!current()) return;
+			entry.index = index;
+			for (const sub of searchSubs)
+				if (sub.collection === entry.definition.name) affected.add(sub);
+		}
+		for (const sub of affected) {
+			if (!current()) return;
+			if (
+				!accessChecks.has(sub.onDiff) ||
+				!(await checkAccess(sub.onDiff))
+			)
+				continue;
+			const diff =
+				sub.kind === 'view'
+					? sub.view.reset(await sub.rehydrate())
+					: sub.kind === 'search'
+						? diffRerun(sub, sub.rerun())
+						: await refreshers.get(sub.onDiff)!();
+			if (
+				current() &&
+				!isEmptyViewDiff(diff) &&
+				(await checkAccess(sub.onDiff)) &&
+				current()
+			)
+				sub.onDiff(diff, at, currentCursor());
+		}
+		if (!current()) return;
+		for (const [sub, diff] of await reactivePairs([], true)) {
+			if (
+				current() &&
+				sub.kind === 'reactive' &&
+				(await checkAccess(sub.onDiff)) &&
+				current()
+			)
+				await emitReactive(sub, diff, at, currentCursor());
+		}
+	};
 	const engine: SyncEngine = {
+		wakeJournal: () => replica?.wake(),
 		managedSessions: !!options.sessionKey,
 		watchSession: (key, check, end) => {
 			const group = sessionWatchers.get(key) ?? new Set();
@@ -3149,8 +3290,19 @@ export const createSyncEngine = (
 			};
 		},
 		invalidateSession: (key) => {
+			permissionEpoch++;
 			for (const cancel of pendingChecks.get(key) ?? []) cancel();
-			for (const end of [...(sessionWatchers.get(key) ?? [])]) end();
+			for (const end of [...(sessionWatchers.get(key) ?? [])]) {
+				try {
+					end();
+				} catch {
+					recordSyncFailure(
+						'refetch',
+						'invalidate',
+						Error('Session cleanup failed')
+					);
+				}
+			}
 		},
 		verifyRead: async (collection, params, ctx, key) => {
 			const def = registry.get(collection) as
@@ -3171,6 +3323,7 @@ export const createSyncEngine = (
 				});
 		},
 		verifySession: async (ctx, key, operation = { type: 'connect' }) => {
+			requireReplica();
 			if (key === undefined && !options.sessionKey) return;
 			if (
 				typeof key !== 'string' ||
@@ -3190,6 +3343,9 @@ export const createSyncEngine = (
 				if (
 					!(await timed(
 						async () =>
+							(!journal ||
+								(await options.journalTenant!(ctx)) ===
+									journal.tenant) &&
 							(await options.sessionKey!(ctx)) === key &&
 							(await options.authorizeSession!(
 								ctx,
@@ -3516,7 +3672,9 @@ export const createSyncEngine = (
 					// Resume from the log when possible (catch-up diff); else send a
 					// snapshot. The view is hydrated either way so future changes match.
 					const resuming =
-						since !== undefined && canResume(since, incremental);
+						!engine.managedSessions &&
+						since !== undefined &&
+						canResume(since, incremental);
 					view.hydrate([...(await rehydrate())]);
 					const atVersion = version;
 
@@ -3623,10 +3781,13 @@ export const createSyncEngine = (
 			return readRule ? rows.filter((row) => readRule(ctx, row)) : rows;
 		},
 
-		applyChange: (table, change) =>
-			applyChange(table, change as RowChange<unknown>),
+		applyChange: (table, change) => (
+			requireStandalone(),
+			applyChange(table, change as RowChange<unknown>)
+		),
 
 		connectSource: async (source) => {
+			requireStandalone();
 			sourceSequence += 1;
 			const sourceName = source.name ?? `source-${sourceSequence}`;
 			await source.start((table, change) => {
@@ -3712,11 +3873,20 @@ export const createSyncEngine = (
 
 		probeCluster: diagnostics.probe,
 		connectCluster: async (bus) => {
+			if (!journal && options.syntheticCluster !== true)
+				throw Error('A live cluster requires a transactional journal');
+			if (journal && currentConnection)
+				throw Error('Journal already connected');
 			const connection = Symbol();
 			const unsubscribe = await bus.subscribe((message) => {
+				if (currentConnection !== connection) return;
 				if (message.probe && message.changes?.length === 0) {
 					if (currentConnection === connection)
 						diagnostics.receive(message);
+					return;
+				}
+				if (journal) {
+					void replica?.poll();
 					return;
 				}
 				// Ignore our own broadcasts; apply peers' changes locally without
@@ -3734,6 +3904,27 @@ export const createSyncEngine = (
 					originVersion: message.originVersion ?? 0
 				});
 			});
+			if (journal) {
+				if (currentConnection) {
+					await unsubscribe();
+					throw Error('Journal already connected');
+				}
+				currentConnection = connection;
+				try {
+					replica = await followJournal(
+						journal,
+						options.journalPollMs ?? 1000,
+						bus,
+						instanceId,
+						refreshReplica,
+						clearReplica
+					);
+				} catch (error) {
+					currentConnection = undefined;
+					await unsubscribe();
+					throw error;
+				}
+			}
 			currentConnection = connection;
 			diagnostics.connect(bus);
 			clusterBus = bus;
@@ -3741,6 +3932,8 @@ export const createSyncEngine = (
 			return async () => {
 				if (currentConnection === connection) {
 					currentConnection = undefined;
+					replica?.stop();
+					replica = undefined;
 					diagnostics.disconnect();
 					clusterBus = undefined;
 				}
@@ -3972,6 +4165,11 @@ export const createSyncEngine = (
 					const { actions, buffered } = makeActions(tx, ctx, true);
 					if (binding) documentTransactions.set(actions, tx);
 					const result = await invokeHandler(args, ctx, actions);
+					if (journal && buffered.length)
+						await journal.append(tx, {
+							changes: buffered,
+							invalidations: []
+						});
 					await authorizeTx(tx);
 					return { buffered, result };
 				};
@@ -4074,7 +4272,8 @@ export const createSyncEngine = (
 								buffered = executed.buffered;
 								result = executed.result;
 							}
-							if (!replayed)
+							if (journal) replica?.wake();
+							else if (!replayed)
 								await fanOut(`mutation:${name}`, buffered);
 							await verifyMutation();
 							mutationsCompleted += 1;
@@ -4653,7 +4852,7 @@ export const createSyncEngine = (
 			signal,
 			maxBuffer = 10_000
 		}: StreamChangesOptions = {}) => {
-			// Detect a gap up front so the consumer's `for await` sees the
+			requireStandalone(); // Detect a gap up front so the consumer's `for await` sees the
 			// throw immediately rather than after the first historical entry.
 			// (We tolerate `since === 0`, which means "give me everything in
 			// the log"; the gap check only kicks in for a non-zero cursor.)

@@ -1,6 +1,10 @@
 import type { RowChange } from './types';
 
 /**
+ * In live clusters a bus transports empty wakeups and diagnostic probes.
+ * The journal alone establishes order and recovery. The historical direct
+ * row mode described below requires syntheticCluster in offline tests.
+ *
  * Horizontal scale — the seam for running the engine across many server
  * instances. The in-process hub only reaches subscribers on the same instance;
  * a {@link ClusterBus} fans every instance's committed changes out to the

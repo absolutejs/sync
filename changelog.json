@@ -8,6 +8,28 @@
 					"kind": "breaking",
 					"migration": {
 						"manual": true,
+						"instruction": "Stop old writers, adopt a verified baseline and configure journal, journalTenant and verified sessions. Replace durable row streams with reviewed whole-batch consumers. See README."
+					},
+					"summary": "Recover missed cluster wakeups through protected transactional batches, refresh authorized views and fence consumer acknowledgements using the shared checkpoint contract.",
+					"symbols": [
+						"createSyncEngine",
+						"SyncEngine",
+						"SyncEngineOptions",
+						"createSyncCheckpoint",
+						"createJournalConsumer",
+						"createPostgresChangeJournal"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "4.10.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "breaking",
+					"migration": {
+						"manual": true,
 						"instruction": "Stop old clients and writers. Review visible text and reserved IDs offline, install the document and receipt migrations, then register managed documents and open protected editor sessions. See docs/documents-49.md."
 					},
 					"summary": "Serialize collaborative edits under a transaction lock, isolate protected editor drafts and fence deleted and compacted generations.",

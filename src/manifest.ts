@@ -221,7 +221,7 @@ export const manifest = defineManifest<
 					instanceId: Type.Optional(
 						Type.String({
 							description:
-								'Stable name for this server instance. Only needed when running several servers behind a cluster bus, so reconnecting visitors can resume across shards.',
+								'Distinct server identity for bus probes. Managed reconnects require fresh authorized snapshots.',
 							title: 'Server instance name'
 						})
 					),
@@ -609,7 +609,7 @@ export const manifest = defineManifest<
 		},
 		{
 			description:
-				'Horizontal scale: committed changes fan out across server instances over a cluster bus, so a mutation on one shard reaches subscribers on every shard. Rides the engine recipe.',
+				'Configure journal, journalTenant, sessionKey and authorizeSession on the engine before connecting. A cluster bus signals commits. Each replica polls the transactional journal and refreshes authorized views.',
 			id: 'cluster',
 			server: {
 				code: [
