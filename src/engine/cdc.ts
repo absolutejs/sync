@@ -56,7 +56,7 @@ export type SyncCdcOptions = {
 	synthetic: true;
 	/** Route path. Defaults to `/sync/cdc`. */
 	path?: string;
-	/** Heartbeat comment interval (ms) so idle proxies don't drop us. Default 25000. */
+	/** Heartbeat comment interval (ms) so neither an idle proxy nor Bun.serve's 10 s default drops us. Default 5000. */
 	heartbeatMs?: number;
 	/** Per-stream in-flight buffer cap. Passed to {@link SyncEngine.streamChanges}. Default 10000. */
 	maxBuffer?: number;
@@ -87,7 +87,7 @@ export const syncCdc = ({
 	synthetic,
 	engine,
 	path = '/sync/cdc',
-	heartbeatMs = 25_000,
+	heartbeatMs = 5_000,
 	maxBuffer = 10_000
 }: SyncCdcOptions) => {
 	if (synthetic !== true || engine.managedSessions)

@@ -248,7 +248,7 @@ export const manifest = defineManifest<
 					heartbeatMs: Type.Optional(
 						Type.Number({
 							description:
-								'Keep-alive ping interval so idle proxies don’t drop the update stream, in milliseconds. Default 25000.',
+								'Keep-alive ping interval so idle proxies don’t drop the update stream, in milliseconds. Default 5000; keep it under the server’s idle timeout, 10 seconds on Bun.',
 							minimum: 1000,
 							title: 'Keep-alive interval'
 						})
