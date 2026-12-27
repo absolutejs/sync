@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "A quiet live stream stays open on a Bun server with default settings: the heartbeat was every 25 seconds, Bun closes a connection that is quiet for 10, so pages reconnected and fetched again over and over. It is every 5 seconds now, for sync() and the change-data stream.",
+					"symbols": [
+						"sync"
+					]
+				}
+			],
+			"date": "2026-12-27",
+			"version": "4.12.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Compare bounded row inventories and reconcile transactional change journals at a fenced migration cutover."
 				}
@@ -17,8 +30,8 @@
 				{
 					"kind": "breaking",
 					"migration": {
-						"manual": true,
-						"instruction": "Stop old writers and review the baseline offline. Replace notification, binlog and row-log helpers with createTransactionalCdc or revision triggers. Migrate listener-only sources to managed polling and live SSE to createCdcHandler. See README."
+						"instruction": "Stop old writers and review the baseline offline. Replace notification, binlog and row-log helpers with createTransactionalCdc or revision triggers. Migrate listener-only sources to managed polling and live SSE to createCdcHandler. See README.",
+						"manual": true
 					},
 					"summary": "Capture complete database transactions, reconcile verified table revisions and protect HTTP batch delivery across PostgreSQL, MySQL and SQLite.",
 					"symbols": [
@@ -60,8 +73,8 @@
 				{
 					"kind": "breaking",
 					"migration": {
-						"manual": true,
-						"instruction": "Stop old writers, adopt a verified baseline and configure journal, journalTenant and verified sessions. Replace durable row streams with reviewed whole-batch consumers. See README."
+						"instruction": "Stop old writers, adopt a verified baseline and configure journal, journalTenant and verified sessions. Replace durable row streams with reviewed whole-batch consumers. See README.",
+						"manual": true
 					},
 					"summary": "Recover missed cluster wakeups through protected transactional batches, refresh authorized views and fence consumer acknowledgements using the shared checkpoint contract.",
 					"symbols": [
@@ -82,8 +95,8 @@
 				{
 					"kind": "breaking",
 					"migration": {
-						"manual": true,
-						"instruction": "Stop old clients and writers. Review visible text and reserved IDs offline, install the document and receipt migrations, then register managed documents and open protected editor sessions. See docs/documents-49.md."
+						"instruction": "Stop old clients and writers. Review visible text and reserved IDs offline, install the document and receipt migrations, then register managed documents and open protected editor sessions. See docs/documents-49.md.",
+						"manual": true
 					},
 					"summary": "Serialize collaborative edits under a transaction lock, isolate protected editor drafts and fence deleted and compacted generations.",
 					"symbols": [
@@ -115,8 +128,8 @@
 				{
 					"kind": "breaking",
 					"migration": {
-						"manual": true,
-						"instruction": "Stop writers and review every historical receipt. Configure authorizeSession, transaction fences and replay verification. See docs/managed-48.md."
+						"instruction": "Stop writers and review every historical receipt. Configure authorizeSession, transaction fences and replay verification. See docs/managed-48.md.",
+						"manual": true
 					},
 					"summary": "Recheck managed session and collection permissions through delivery and fence durable mutations in the commit transaction.",
 					"symbols": [
@@ -175,8 +188,8 @@
 				{
 					"kind": "breaking",
 					"migration": {
-						"manual": true,
-						"instruction": "Migrate durable clients and headless workers to openSyncSession and protected stores. Use server sessionKey and matching durable receipt scope. Quarantine previous namespaces offline. Standalone persistence requires synthetic fixtures. See README."
+						"instruction": "Migrate durable clients and headless workers to openSyncSession and protected stores. Use server sessionKey and matching durable receipt scope. Quarantine previous namespaces offline. Standalone persistence requires synthetic fixtures. See README.",
+						"manual": true
 					},
 					"summary": "Fence local state by verified session, clear closed views and coordinate foreground and background mutation claims with scoped server receipts.",
 					"symbols": [
@@ -219,8 +232,8 @@
 				{
 					"kind": "breaking",
 					"migration": {
-						"manual": true,
-						"instruction": "Review reactive query access, pass plain JSON parameters, opt in to sharing only with trusted accessScope and resubscribe after permission changes. See README for the intentional 4.x behavior change."
+						"instruction": "Review reactive query access, pass plain JSON parameters, opt in to sharing only with trusted accessScope and resubscribe after permission changes. See README for the intentional 4.x behavior change.",
+						"manual": true
 					},
 					"summary": "Isolate reactive results by default, recheck subscriber permissions, clear revoked views and fence stale reads during overlapping commits.",
 					"symbols": [

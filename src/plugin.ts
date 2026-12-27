@@ -21,8 +21,9 @@ export type SyncPluginOptions = {
 		context: SyncRequestContext
 	) => Promise<string[]> | string[];
 	/**
-	 * Server→client heartbeat comment, so idle proxies don't drop the SSE stream.
-	 * Defaults to 25000ms.
+	 * Server→client heartbeat comment, so neither an idle proxy nor the server
+	 * itself drops the SSE stream: Bun.serve closes a connection that is quiet
+	 * for 10 seconds unless `idleTimeout` says otherwise. Defaults to 5000ms.
 	 */
 	heartbeatMs?: number;
 };
@@ -63,7 +64,7 @@ export const sync = ({
 	hub,
 	path = '/sync',
 	resolveTopics = defaultResolveTopics,
-	heartbeatMs = 25_000
+	heartbeatMs = 5_000
 }: SyncPluginOptions) => {
 	const app = new Elysia({ name: '@absolutejs/sync' }).get(
 		path,
