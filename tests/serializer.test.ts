@@ -184,3 +184,11 @@ describe('createSyncConnection with a custom serializer', () => {
 		expect(sent.some((frame) => frame.type === 'snapshot')).toBe(true);
 	});
 });
+
+test('binary JSON frames reset UTF-8 state and respect view boundaries', () => {
+	const encode = (value: string) => new TextEncoder().encode(value);
+	expect(jsonSerializer.decode(Uint8Array.of(0x22, 0xe2, 0x82))).toBeNull();
+	expect(jsonSerializer.decode(encode('\uFEFF"次"').buffer)).toBe('次');
+	expect(jsonSerializer.decode(encode('x"🌱"y').subarray(1, -1))).toBe('🌱');
+	expect(jsonSerializer.decode(encode('\uFEFF"ok"'))).toBe('ok');
+});

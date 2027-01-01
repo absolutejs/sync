@@ -158,3 +158,32 @@ describe('engine devtools', () => {
 		expect(events.length).toBe(before);
 	});
 });
+
+test('cancelling the dashboard stream detaches the activity listener once', async () => {
+	const { syncDevtools } = await import('../src/devtools');
+	const engine = createSyncEngine();
+	const original = engine.onActivity;
+	let removed = 0;
+	engine.onActivity = (listener) => {
+		const off = original(listener);
+		return () => {
+			off();
+			removed++;
+		};
+	};
+	const app = syncDevtools({ engine });
+	const abort = new AbortController();
+	const response = await app.handle(
+		new Request('http://localhost/sync/devtools/stream', {
+			signal: abort.signal
+		})
+	);
+	const reader = response.body!.getReader();
+	expect(new TextDecoder().decode((await reader.read()).value)).toStartWith(
+		'event: snapshot'
+	);
+	await reader.cancel();
+	expect(removed).toBe(1);
+	abort.abort();
+	expect(removed).toBe(1);
+});

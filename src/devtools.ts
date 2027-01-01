@@ -1,3 +1,4 @@
+import { eventStream } from './eventStream';
 import { Elysia } from 'elysia';
 import type { SyncEngine } from './engine/syncEngine';
 import type { EngineActivity } from './engine/devtools';
@@ -231,46 +232,22 @@ export const syncDevtools = ({
 			}
 		})
 		.get(streamPath, (context) => {
-			const encoder = new TextEncoder();
-			const stream = new ReadableStream<Uint8Array>({
-				start(controller) {
-					const write = (chunk: string) => {
-						try {
-							controller.enqueue(encoder.encode(chunk));
-						} catch {
-							// controller already closed by an abort race
-						}
-					};
-					const sendSnapshot = () => {
-						write(
-							`event: snapshot\ndata: ${JSON.stringify(engine.inspect())}\n\n`
-						);
-					};
+			const snapshotFrame = () =>
+				`event: snapshot\ndata: ${JSON.stringify(engine.inspect())}\n\n`;
+			const stream = eventStream(
+				context.request.signal,
+				(write) => {
+					write(snapshotFrame());
 					const sendActivity = (event: EngineActivity) => {
 						write(
 							`event: activity\ndata: ${JSON.stringify(event)}\n\n`
 						);
 					};
-
-					sendSnapshot();
-					const unsubscribe = engine.onActivity(sendActivity);
-					const snapshot = setInterval(sendSnapshot, snapshotMs);
-
-					context.request.signal.addEventListener(
-						'abort',
-						() => {
-							clearInterval(snapshot);
-							unsubscribe();
-							try {
-								controller.close();
-							} catch {
-								// already closed
-							}
-						},
-						{ once: true }
-					);
-				}
-			});
+					return engine.onActivity(sendActivity);
+				},
+				snapshotFrame,
+				snapshotMs
+			);
 
 			return new Response(stream, {
 				headers: {

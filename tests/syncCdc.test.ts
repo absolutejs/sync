@@ -220,3 +220,33 @@ describe('syncCdc', () => {
 		);
 	});
 });
+
+test('a stalled reader stops draining changes and cancels the iterator', async () => {
+	const engine = setup();
+	let produced = 0;
+	let released = false;
+	for (let id = 1; id <= 5; id++)
+		await engine.runMutation('add', { id, n: id }, {});
+	const original = engine.streamChanges;
+	engine.streamChanges = async function* (options) {
+		try {
+			for await (const entry of original(options)) {
+				produced++;
+				yield entry;
+			}
+		} finally {
+			released = true;
+		}
+	};
+	const app = new Elysia().use(syncCdc({ synthetic: true, engine }));
+	const response = await app.handle(new Request('http://localhost/sync/cdc'));
+	const reader = response.body!.getReader();
+	await reader.read();
+	await Bun.sleep(10);
+	expect(produced).toBe(1);
+	await reader.read();
+	await Bun.sleep(10);
+	expect(produced).toBe(2);
+	await reader.cancel();
+	expect(released).toBe(true);
+});

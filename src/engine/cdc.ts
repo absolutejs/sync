@@ -103,82 +103,103 @@ export const syncCdc = ({
 		);
 		const encoder = new TextEncoder();
 
+		const lifecycle = new AbortController();
+		const { signal } = lifecycle;
+		let wake: (() => void) | undefined;
+		let cancelled = false;
+		let pump: Promise<void> | undefined;
+		const stop = () => {
+			lifecycle.abort();
+			wake?.();
+		};
 		const stream = new ReadableStream<Uint8Array>({
-			async start(controller) {
-				const write = (chunk: string) => {
-					try {
-						controller.enqueue(encoder.encode(chunk));
-					} catch {
-						// controller already closed by an abort race
-					}
-				};
-
-				write(
-					encodeEvent('open', null, {
-						since,
-						at: Date.now()
-					})
-				);
-
-				const heartbeat = setInterval(
-					() => write(': ping\n\n'),
-					heartbeatMs
-				);
-
-				try {
-					for await (const entry of engine.streamChanges({
-						since,
-						signal: context.request.signal,
-						maxBuffer
-					})) {
-						write(
-							encodeEvent(
-								'change',
-								entry.version,
-								entry satisfies LoggedChange
-							)
-						);
-					}
-				} catch (error) {
-					if (error instanceof MissedChangesError) {
-						write(
-							encodeEvent('error', null, {
-								name: 'MissedChangesError',
-								message: error.message,
-								requestedSince: error.requestedSince,
-								availableSince: error.availableSince
-							})
-						);
-					} else if (error instanceof CdcConsumerSlowError) {
-						write(
-							encodeEvent('error', null, {
-								name: 'CdcConsumerSlowError',
-								message: error.message,
-								lastDeliveredVersion: error.lastDeliveredVersion
-							})
-						);
-					} else {
-						write(
-							encodeEvent('error', null, {
-								name:
-									error instanceof Error
-										? error.name
-										: 'Error',
-								message:
-									error instanceof Error
-										? error.message
-										: String(error)
-							})
-						);
-					}
-				} finally {
-					clearInterval(heartbeat);
-					try {
-						controller.close();
-					} catch {
-						// already closed
-					}
+			start(controller) {
+				const request = context.request.signal;
+				if (request.aborted) {
+					controller.close();
+					return;
 				}
+				request.addEventListener('abort', stop, { once: true });
+				const write = (chunk: string) => {
+					if (!signal.aborted)
+						controller.enqueue(encoder.encode(chunk));
+				};
+				write(encodeEvent('open', null, { since, at: Date.now() }));
+				const heartbeat = setInterval(() => {
+					if ((controller.desiredSize ?? 0) > 0) write(': ping\n\n');
+				}, heartbeatMs);
+
+				// Keep at most one change ahead of the reader. Otherwise the
+				// HTTP queue bypasses the engine's bounded subscriber buffer.
+				pump = (async () => {
+					try {
+						for await (const entry of engine.streamChanges({
+							since,
+							signal,
+							maxBuffer
+						})) {
+							if (signal.aborted) break;
+							write(
+								encodeEvent(
+									'change',
+									entry.version,
+									entry satisfies LoggedChange
+								)
+							);
+							if ((controller.desiredSize ?? 0) <= 0)
+								await new Promise<void>((resolve) => {
+									wake = resolve;
+								});
+							if (signal.aborted) break;
+						}
+					} catch (error) {
+						if (error instanceof MissedChangesError) {
+							write(
+								encodeEvent('error', null, {
+									name: 'MissedChangesError',
+									message: error.message,
+									requestedSince: error.requestedSince,
+									availableSince: error.availableSince
+								})
+							);
+						} else if (error instanceof CdcConsumerSlowError) {
+							write(
+								encodeEvent('error', null, {
+									name: 'CdcConsumerSlowError',
+									message: error.message,
+									lastDeliveredVersion:
+										error.lastDeliveredVersion
+								})
+							);
+						} else {
+							write(
+								encodeEvent('error', null, {
+									name:
+										error instanceof Error
+											? error.name
+											: 'Error',
+									message:
+										error instanceof Error
+											? error.message
+											: String(error)
+								})
+							);
+						}
+					} finally {
+						clearInterval(heartbeat);
+						request.removeEventListener('abort', stop);
+						if (!cancelled) controller.close();
+					}
+				})();
+			},
+			pull() {
+				wake?.();
+				wake = undefined;
+			},
+			cancel() {
+				cancelled = true;
+				stop();
+				return pump;
 			}
 		});
 

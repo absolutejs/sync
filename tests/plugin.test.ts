@@ -240,3 +240,32 @@ describe('sync plugin', () => {
 		expect(text).not.toContain(': ping');
 	});
 });
+
+test('cancelling the SSE reader releases the subscription without request abort', async () => {
+	const hub = createReactiveHub();
+	const app = new Elysia().use(sync({ hub }));
+	const request = new AbortController();
+	const response = await connect(app, '/sync?topics=orders', request);
+	expect(hub.subscriberCount('orders')).toBe(1);
+	await response.body!.cancel();
+	expect(request.signal.aborted).toBe(false);
+	expect(hub.subscriberCount('orders')).toBe(0);
+	request.abort();
+});
+
+test('an abort during async topic resolution leaves no subscription', async () => {
+	const hub = createReactiveHub();
+	const request = new AbortController();
+	const app = new Elysia().use(
+		sync({
+			hub,
+			resolveTopics: async () => {
+				request.abort();
+				return ['orders'];
+			}
+		})
+	);
+	const response = await connect(app, '/sync', request);
+	expect(hub.subscriberCount()).toBe(0);
+	expect((await response.body!.getReader().read()).done).toBe(true);
+});

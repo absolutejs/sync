@@ -1,3 +1,4 @@
+import { eventStream } from './eventStream';
 import { Elysia } from 'elysia';
 import { SYNC_HEARTBEAT_EVENT, SYNC_OPEN_TOPIC } from './reactiveHub';
 import type { ReactiveEvent, ReactiveHub } from './reactiveHub';
@@ -82,17 +83,9 @@ export const sync = ({
 				query: context.query as Record<string, string | undefined>,
 				request: context.request
 			});
-			const encoder = new TextEncoder();
-
-			const stream = new ReadableStream<Uint8Array>({
-				start(controller) {
-					const write = (chunk: string) => {
-						try {
-							controller.enqueue(encoder.encode(chunk));
-						} catch {
-							// controller already closed by an abort race
-						}
-					};
+			const stream = eventStream(
+				context.request.signal,
+				(write) => {
 					const send = (event: ReactiveEvent) => {
 						write(`data: ${JSON.stringify(event)}\n\n`);
 					};
@@ -103,33 +96,13 @@ export const sync = ({
 						payload: { topics }
 					});
 
-					const unsubscribe =
-						topics.length > 0
-							? hub.subscribe(topics, send)
-							: () => {};
-					const heartbeat = setInterval(
-						() =>
-							write(
-								`event: ${SYNC_HEARTBEAT_EVENT}\ndata: ${Date.now()}\n\n`
-							),
-						heartbeatMs
-					);
-
-					context.request.signal.addEventListener(
-						'abort',
-						() => {
-							clearInterval(heartbeat);
-							unsubscribe();
-							try {
-								controller.close();
-							} catch {
-								// already closed
-							}
-						},
-						{ once: true }
-					);
-				}
-			});
+					return topics.length > 0
+						? hub.subscribe(topics, send)
+						: () => {};
+				},
+				() => `event: ${SYNC_HEARTBEAT_EVENT}\ndata: ${Date.now()}\n\n`,
+				heartbeatMs
+			);
 
 			return new Response(stream, {
 				headers: {

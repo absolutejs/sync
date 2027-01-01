@@ -29,6 +29,10 @@ export type FrameSerializer = {
 	decode: (raw: unknown) => unknown;
 };
 
+// Decode complete frames without stream mode. A partial UTF-8 sequence
+// from one message must never continue in another connection's message.
+let decoder: TextDecoder | undefined;
+
 /**
  * Default JSON serializer — what `@absolutejs/sync` has always shipped.
  * Strings go through `JSON.parse`; already-parsed objects pass through
@@ -44,18 +48,10 @@ export const jsonSerializer: FrameSerializer = {
 				return null;
 			}
 		}
-		if (raw instanceof Uint8Array) {
+		if (raw instanceof Uint8Array || raw instanceof ArrayBuffer) {
 			try {
-				return JSON.parse(new TextDecoder().decode(raw));
-			} catch {
-				return null;
-			}
-		}
-		if (raw instanceof ArrayBuffer) {
-			try {
-				return JSON.parse(
-					new TextDecoder().decode(new Uint8Array(raw))
-				);
+				decoder ??= new TextDecoder();
+				return JSON.parse(decoder.decode(raw));
 			} catch {
 				return null;
 			}
